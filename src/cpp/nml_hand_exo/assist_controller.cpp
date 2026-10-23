@@ -88,7 +88,29 @@ bool NMLHandExo::readAssistRegisters(const bool* targets, uint16_t address,
   info.addr = address; info.addr_length = length;
   info.p_xels = xels; info.xel_count = count; info.is_info_changed = true;
   while (DXL_SERIAL.available() > 0) DXL_SERIAL.read();
-  const uint8_t got = EXO_PROFILE_CALL(DXL_READ, dxl_.syncRead(&info, (uint32_t)10));
+  uint8_t got = 0;
+#if DYNAMIXEL_ENABLE_FAST_SYNC_READ
+  static bool fastSyncReadDisabled = false;
+  static uint8_t fastSyncReadFailures = 0;
+  if (!fastSyncReadDisabled) {
+    got = EXO_PROFILE_CALL(DXL_READ, dxl_.fastSyncRead(&info, (uint32_t)10));
+    if (got == count && dxl_.getLastLibErrCode() == DXL_LIB_OK) {
+      fastSyncReadFailures = 0;
+    } else {
+      if (++fastSyncReadFailures >= 3) fastSyncReadDisabled = true;
+      // Rebuild the cached instruction as ordinary Sync Read for older or
+      // mixed-firmware buses. This is a compatibility path only; X330 v46+
+      // returns one combined Fast Sync Read status packet.
+      info.packet.is_completed = false;
+      info.is_info_changed = true;
+      got = EXO_PROFILE_CALL(DXL_READ, dxl_.syncRead(&info, (uint32_t)10));
+    }
+  }
+  if (fastSyncReadDisabled && got != count)
+    got = EXO_PROFILE_CALL(DXL_READ, dxl_.syncRead(&info, (uint32_t)10));
+#else
+  got = EXO_PROFILE_CALL(DXL_READ, dxl_.syncRead(&info, (uint32_t)10));
+#endif
   // The library has no completion bitmap. A partial response cannot certify
   // any member of this control observation, even if some buffers were filled.
   if (got != count || dxl_.getLastLibErrCode() != DXL_LIB_OK) return false;
@@ -212,7 +234,7 @@ bool NMLHandExo::calibrateAssist(const uint8_t* ids, uint8_t count) {
   auto reject = [&](AssistReason reason, int id = -1) {
     assistReason_ = reason; assistRejectId_ = id; return false;
   };
-  if (isRomCalibrating() || isExoCalibrating()) return reject(ASSIST_REASON_CALIBRATION_BUSY);
+  if (isExoCalibrating()) return reject(ASSIST_REASON_CALIBRATION_BUSY);
   if (!assistAutoStart_ && motorControlMode_ != "CURRENT_POSITION") return reject(ASSIST_REASON_REQUIRES_CURRENT_POSITION);
   if (!ids || !count || count > numMotors_) return reject(ASSIST_REASON_INVALID_TARGETS);
   bool chosen[N_MOTORS] = {}, reachable[N_MOTORS] = {};

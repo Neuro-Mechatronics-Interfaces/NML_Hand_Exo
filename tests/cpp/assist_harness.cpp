@@ -116,7 +116,7 @@ struct NMLHandExo {
   float assistIntentDetectDelayS_ = .03f;
   const uint8_t motorIds_[N_MOTORS] = {1,2,3,4,5,6,7,8,9,11,12,13,14,15,16,17,18,19};
   int numMotors_ = N_MOTORS;
-  bool rom = false, otherCalibration = false;
+  bool otherCalibration = false;
   bool motorReachable_[N_MOTORS] = {};
   std::string motorControlMode_ = "CURRENT_POSITION";
   bool torqueEnabled_[N_MOTORS] = {}, positionHoldActive_[N_MOTORS] = {};
@@ -141,7 +141,6 @@ struct NMLHandExo {
     return -1;
   }
   bool isAssistBusy() const { return assistState_ != 0; }
-  bool isRomCalibrating() const { return rom; }
   bool isExoCalibrating() const { return otherCalibration; }
   bool configureAssist(uint8_t, float, float, float);
   bool configureAssistGains(uint8_t, float, float);
@@ -284,8 +283,8 @@ int main() {
     assert(e.configureAssist(1, 10, .01f, 40));
     e.motorControlMode_ = "CURRENT"; assert(!e.calibrateAssist(id, 1));
     assert(std::string(assistReasonName(e.assistReason_)) == "requires_current_position" && e.assistRejectId_ == -1);
-    e.motorControlMode_ = "CURRENT_POSITION"; e.rom = true; assert(!e.calibrateAssist(id, 1));
-    e.rom = false; e.torqueEnabled_[1] = true; assert(!e.calibrateAssist(id, 1));
+    e.motorControlMode_ = "CURRENT_POSITION"; e.otherCalibration = true; assert(!e.calibrateAssist(id, 1));
+    e.otherCalibration = false; e.torqueEnabled_[1] = true; assert(!e.calibrateAssist(id, 1));
     assert(std::string(assistReasonName(e.assistReason_)) == "unselected_motor_enabled" && e.assistRejectId_ == 2);
     e.torqueEnabled_[1] = false; e.totalCurrentBudgetMa_ = 39; assert(!e.calibrateAssist(id, 1));
     assert(std::string(assistReasonName(e.assistReason_)) == "current_budget");

@@ -333,7 +333,6 @@ def test_queued_terminal_command_does_not_replay_after_reconnect(qapp):
     worker.enqueue_terminal("home:16")
     worker.set_exo(object())
     worker._handle_terminal_command = Mock()
-    worker._drain_async_events = lambda: None
     worker._urgent_q.put(("stop", None, None))
     worker.run()
     worker._handle_terminal_command.assert_not_called()

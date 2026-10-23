@@ -338,7 +338,7 @@ class ProtobufSerialComm(DualSerialComm):
         raise TimeoutError('No matching Protobuf response; command was not retried')
 
     def _rpc(self, command, ids, value=None, *, timeout=.5, joint_model=None,
-             values=None, finger_angles=None, gesture=None):
+             values=None, finger_angles=None, gesture=None, telemetry_fields=None):
         ids = list(ids)
         if len(ids) > 18 or len(set(ids)) != len(ids) or any(
             isinstance(mid, bool) or not isinstance(mid, int) or not 1 <= mid <= 253 for mid in ids
@@ -369,13 +369,16 @@ class ProtobufSerialComm(DualSerialComm):
                 request.finger_angles.CopyFrom(self.pb.FingerAngles(**finger_angles))
             if gesture is not None:
                 request.gesture.CopyFrom(self.pb.Gesture(**gesture))
+            if telemetry_fields is not None:
+                request.telemetry_fields = int(telemetry_fields)
             return self._exchange(request, self.pb.Command.Name(command), timeout)
         finally:
             self._rpc_lock.release()
 
-    def get_fast_frame(self, motor_ids=None, *, timeout=.5):
+    def get_fast_frame(self, motor_ids=None, *, timeout=.5, telemetry_fields=None):
         response = self._rpc(self.pb.GET_TELEMETRY_FAST,
-                             self.motor_ids if motor_ids is None else motor_ids, timeout=timeout)
+                             self.motor_ids if motor_ids is None else motor_ids,
+                             timeout=timeout, telemetry_fields=telemetry_fields)
         if not response.HasField('nx_frame'):
             raise ValueError('Protobuf telemetry response has no NX frame')
         return response.nx_frame

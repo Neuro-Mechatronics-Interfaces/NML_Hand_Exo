@@ -180,6 +180,25 @@ constexpr bool DEFAULT_VERBOSE = true;
 // 0.7.1). Set to 0 (right) or 1 (left) only to build for a single fixed side.
 #define BUILD_LEFT_HAND 2
 
+// ---- Android Exo Remote input ---------------------------------------------
+// 0 keeps the Bluetooth command path unchanged. Build with
+// -DEXO_REMOTE_ENABLED=1 to enable remote:<action> OLED menu handling.
+#ifndef EXO_REMOTE_ENABLED
+#define EXO_REMOTE_ENABLED 0
+#endif
+
+// Optional OLED diagnostic for inspecting raw Serial3 receive bytes. Keep
+// disabled in normal builds so Bluetooth traffic does not take over the OLED.
+#ifndef DEBUG_BT_SERIAL3_RECEIVED_BYTES
+#define DEBUG_BT_SERIAL3_RECEIVED_BYTES 0
+#endif
+
+// The OLED remote keeps a short application-level lease over Bluetooth. The
+// firmware emits a heartbeat request periodically and tolerates intermittent
+// packet loss before expiring the lease.
+constexpr uint32_t EXO_REMOTE_HEARTBEAT_PERIOD_MS = 3000;
+constexpr uint8_t EXO_REMOTE_HEARTBEAT_MAX_MISSES = 3;
+
 // ---- Motor IDs (single-exo modes only — dual defines arrays directly) --------
 #if BUILD_LEFT_HAND == 0   // right only
   constexpr uint8_t WRIST_ID     = 11;
@@ -439,8 +458,14 @@ constexpr bool DEFAULT_FLIPS[] = {
 /// @brief Default baud rate for the USB debug/command serial connection.
 constexpr long DEBUG_BAUD_RATE = 1000000;
 
-/// @brief Default baud rates for BLE communication.
-constexpr long COMMAND_BAUD_RATE = 115200;
+/// @brief Default baud rate for the HC-05 Bluetooth UART on Serial3.
+///
+/// This must match the HC-05 data-mode UART configuration. Override it for a
+/// hardware sweep with -DEXO_BT_BAUD_RATE=38400, etc.
+#ifndef EXO_BT_BAUD_RATE
+#define EXO_BT_BAUD_RATE 57600
+#endif
+constexpr long COMMAND_BAUD_RATE = EXO_BT_BAUD_RATE;
 
 /// @brief Default baud rate for Dynamixel communication.
 ///
@@ -471,6 +496,37 @@ constexpr uint16_t DYNAMIXEL_PRESENT_BLOCK_LENGTH = 10;
 constexpr uint8_t  DYNAMIXEL_PRESENT_CURRENT_OFFSET = 0;   // int16 @ 126
 constexpr uint8_t  DYNAMIXEL_PRESENT_VELOCITY_OFFSET = 2;  // int32 @ 128
 constexpr uint8_t  DYNAMIXEL_PRESENT_POSITION_OFFSET = 6;  // int32 @ 132
+
+/// @brief Full contiguous XL/XC330 feedback block used by extended telemetry.
+///
+/// 120..147 contains Realtime Tick, Moving/Moving Status, Present PWM,
+/// Present Current, Present Velocity, Present Position, both trajectory
+/// registers, Present Input Voltage, Present Temperature, and Backup Ready.
+/// The core block above remains the default so existing polling does not pay
+/// for fields a caller did not request.
+constexpr uint16_t DYNAMIXEL_EXTENDED_BLOCK_ADDRESS = 120;
+constexpr uint16_t DYNAMIXEL_EXTENDED_BLOCK_LENGTH = 28;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_REALTIME_TICK_OFFSET = 0;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_MOVING_OFFSET = 2;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_MOVING_STATUS_OFFSET = 3;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_PRESENT_PWM_OFFSET = 4;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_PRESENT_CURRENT_OFFSET = 6;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_PRESENT_VELOCITY_OFFSET = 8;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_PRESENT_POSITION_OFFSET = 12;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_VELOCITY_TRAJECTORY_OFFSET = 16;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_POSITION_TRAJECTORY_OFFSET = 20;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_INPUT_VOLTAGE_OFFSET = 24;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_TEMPERATURE_OFFSET = 26;
+constexpr uint8_t  DYNAMIXEL_EXTENDED_BACKUP_READY_OFFSET = 27;
+
+/// @brief Enable the Protocol 2.0 Fast Sync Read instruction (0x8A).
+///
+/// X330 firmware v46+ supports this instruction. Set to 0 for an older or
+/// mixed fleet; the firmware still uses the same telemetry packet and the
+/// normal Sync Read path.
+#ifndef DYNAMIXEL_ENABLE_FAST_SYNC_READ
+#define DYNAMIXEL_ENABLE_FAST_SYNC_READ 1
+#endif
 
 /// @brief Total number of gesture contained in the library
 /// 6 postures (grasp, keygrip, pinch_index, pinch_middle, pinch_ring, peace),
@@ -763,74 +819,6 @@ constexpr unsigned long DIRECT_COMMAND_TIMEOUT_MS = 250;
 constexpr float DIRECT_VELOCITY_SOFT_ZONE_DEG = 10.0f;
 /// @brief Hard stop distance retained inside each calibrated joint limit.
 constexpr float DIRECT_LIMIT_MARGIN_DEG = 2.0f;
-
-// ======================================================================
-// ==== Impedance range-of-motion (ROM) calibration sweep tuning ========
-// ======================================================================
-//
-// One explicit ID at a time: pulse, zero current, read feedback, then decide.
-// Increase only after non-moving pulses; hold/reduce amplitude once moving.
-constexpr float ROM_CAL_START_CURRENT_MA = 40.0f;
-constexpr float ROM_CAL_MIN_CURRENT_MA = 5.0f;
-constexpr float ROM_CAL_MAX_CURRENT_MA = 160.0f;
-constexpr float ROM_CAL_CURRENT_STEP_MA = 6.0f;
-constexpr unsigned long ROM_CAL_PULSE_ON_MS = 40;
-// 5-ms Gaussian bins by default; set to 10 for a four-bin triangle.
-#ifndef EXO_ROM_SHAPE_STEP_MS
-#define EXO_ROM_SHAPE_STEP_MS 5
-#endif
-constexpr unsigned long ROM_CAL_SHAPE_STEP_MS = EXO_ROM_SHAPE_STEP_MS;
-static_assert(ROM_CAL_PULSE_ON_MS == 40, "ROM shape tables describe a 40-ms pulse");
-static_assert(EXO_ROM_SHAPE_STEP_MS == 5 || EXO_ROM_SHAPE_STEP_MS == 10,
-              "ROM shape step must be 5 or 10 ms");
-constexpr unsigned long ROM_CAL_PULSE_OFF_MS = 250;
-constexpr float ROM_CAL_PULSE_TRAVEL_DEG = 1.0f;
-constexpr float ROM_CAL_TARGET_TRAVEL_DEG = 0.65f;
-constexpr float ROM_CAL_MAX_EXCURSION_DEG = 3.0f;
-constexpr float ROM_CAL_PULSE_SPEED_DEG_S = 40.0f;
-// One velocity-register step is 0.229 rpm = 1.374 deg/s. Accept that
-// quantization only with a measured quiet position interval during rest.
-constexpr float ROM_CAL_SETTLED_SPEED_DEG_S = 1.5f;
-constexpr float ROM_CAL_SETTLED_POSITION_DEG = 0.18f; // about two encoder ticks
-constexpr unsigned long ROM_CAL_SETTLED_WINDOW_MS = 200;
-constexpr unsigned long ROM_CAL_SETTLED_MAX_GAP_MS = 50;
-constexpr unsigned long ROM_CAL_SETTLE_TIMEOUT_MS = 1500;
-// Paced position checks while powered; feedback failure stops the sweep.
-constexpr unsigned long ROM_CAL_STEP_INTERVAL_MS = 5;
-constexpr uint32_t ROM_CAL_IO_TIMEOUT_MS = 10;
-constexpr uint8_t ROM_CAL_MAX_FEEDBACK_RECOVERIES = 3;
-constexpr float ROM_CAL_ONSET_DEG = 0.30f;
-constexpr float ROM_CAL_PROGRESS_DEG = 1.0f;
-// Require full-ceiling pulses at a stable endpoint after clear moving pulses.
-// Rest time and accumulated sub-threshold drift cannot establish an endstop.
-constexpr uint8_t ROM_CAL_STALL_PULSES = 3;
-constexpr uint8_t ROM_CAL_MIN_MOVING_PULSES = 3;
-// A bounded current ceiling must not cause endless identical low-response
-// pulses. This outcome is not evidence of a physical endstop.
-constexpr uint8_t ROM_CAL_CEILING_NO_MOTION_PULSES = 6;
-constexpr unsigned long ROM_CAL_TIMEOUT_MS = 45000;
-constexpr bool ROM_CAL_AUTO_RETURN_HOME = false;
-constexpr uint16_t ROM_CAL_RETURN_CURRENT_MA = 20;
-constexpr unsigned long ROM_CAL_RETURN_TIMEOUT_MS = 4000;
-// Gain refinement assumes a fixed lag and zero configured resisting load.
-// Reject insufficient travel and velocity-capped samples; bound each update.
-constexpr float ROM_CAL_GAIN_BLEND = 0.25f;
-constexpr float ROM_CAL_GAIN_CHANGE_FRAC = 0.25f;
-constexpr bool ROM_CAL_UPDATE_MODEL_GAIN = true;
-static_assert(ROM_CAL_MIN_CURRENT_MA > 0.0f && ROM_CAL_MIN_CURRENT_MA <= ROM_CAL_START_CURRENT_MA &&
-              ROM_CAL_START_CURRENT_MA <= ROM_CAL_MAX_CURRENT_MA &&
-              ROM_CAL_MAX_CURRENT_MA <= DIRECT_CURRENT_LIMIT_MA,
-              "ROM current range must fit inside the direct-control ceiling");
-static_assert(ROM_CAL_PULSE_ON_MS > 0 && ROM_CAL_PULSE_OFF_MS > 0 &&
-              ROM_CAL_CURRENT_STEP_MA > 0 && ROM_CAL_STALL_PULSES > 0 && ROM_CAL_MIN_MOVING_PULSES > 0 &&
-              ROM_CAL_CEILING_NO_MOTION_PULSES > ROM_CAL_STALL_PULSES &&
-              ROM_CAL_RETURN_CURRENT_MA <= ROM_CAL_MAX_CURRENT_MA,
-              "ROM pulse timings and current settings must be bounded");
-static_assert(ROM_CAL_PULSE_TRAVEL_DEG > ROM_CAL_ONSET_DEG &&
-              ROM_CAL_MAX_EXCURSION_DEG > ROM_CAL_PULSE_TRAVEL_DEG &&
-              ROM_CAL_STEP_INTERVAL_MS < ROM_CAL_PULSE_ON_MS &&
-              ROM_CAL_SETTLE_TIMEOUT_MS >= ROM_CAL_PULSE_OFF_MS,
-              "ROM travel and feedback guards must be bounded");
 
 /// @brief Phase-1, read-only contact instrumentation.
 ///

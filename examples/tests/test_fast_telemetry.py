@@ -70,6 +70,38 @@ def make_control_frame():
     return header + record
 
 
+def make_extended_frame():
+    record_fmt = "<BBhiiiiBQIiiiihhHHHBBHBBhiiHBB"
+    record = struct.pack(
+        record_fmt,
+        11, 0, 123, -4, 2048, 18025, -975,
+        0x15, 0, 4568,
+        18250, 18100, 18250, 225,
+        300, 42, 500, 0, 125, 6, 0x80,
+        1234, 1, 7, -12, 33, 44, 50, 62, 1,
+    )
+    header_fmt = "<2sBBBHIH"
+    header_without_checksum = struct.pack(
+        header_fmt, b"NX", 4, 2, 1, len(record), 4567, 0
+    )
+    checksum = (sum(header_without_checksum[:-2]) + sum(record)) & 0xFFFF
+    header = struct.pack(
+        header_fmt, b"NX", 4, 2, 1, len(record), 4567, checksum
+    )
+    return header + record
+
+
+class FakeProtobufFastTelemetryComm:
+    usb_protocol = "protobuf-v1"
+
+    def __init__(self):
+        self.requested_fields = None
+
+    def get_fast_frame(self, motor_ids, *, timeout, telemetry_fields):
+        self.requested_fields = telemetry_fields
+        return make_extended_frame()
+
+
 class FastTelemetryTests(unittest.TestCase):
     def test_reads_frame_through_transport_raw_stream(self):
         comm = FakeFastTelemetryComm(make_frame())
@@ -100,6 +132,25 @@ class FastTelemetryTests(unittest.TestCase):
         self.assertEqual(result[11]["stall_ms"], 125)
         self.assertEqual(result[11]["control_state"], 6)
         self.assertEqual(result[11]["control_flags"], 0x1F)
+
+    def test_reads_optional_v4_table_feedback(self):
+        comm = FakeProtobufFastTelemetryComm()
+        exo = HandExo(comm, auto_connect=False)
+
+        result = exo.get_fast_telemetry(
+            timeout=0.1, motor_ids=[11], telemetry_fields="extended")
+
+        self.assertEqual(comm.requested_fields, 3)
+        self.assertTrue(result[11]["table_feedback_valid"])
+        self.assertEqual(result[11]["realtime_tick_ms"], 1234)
+        self.assertTrue(result[11]["moving"])
+        self.assertEqual(result[11]["moving_status"], 7)
+        self.assertEqual(result[11]["present_pwm"], -12)
+        self.assertEqual(result[11]["velocity_trajectory_raw"], 33)
+        self.assertEqual(result[11]["position_trajectory_ticks"], 44)
+        self.assertEqual(result[11]["input_voltage"], 5.0)
+        self.assertEqual(result[11]["present_temperature"], 62)
+        self.assertTrue(result[11]["backup_ready"])
 
 
 if __name__ == "__main__":

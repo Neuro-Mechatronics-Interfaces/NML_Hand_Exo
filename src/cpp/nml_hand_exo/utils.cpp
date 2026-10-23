@@ -5,6 +5,7 @@
  */
 #include "utils.h"
 #include "oled.h"
+#include "remote_menu.h"
 #include <Arduino.h>
 #include "nml_hand_exo.h"
 #include "gesture_controller.h"
@@ -315,24 +316,41 @@ uint16_t checksumBytes(const uint8_t* data, size_t len) {
   return sum;
 }
 
-void writeFastTelemetryFrame(Stream& stream, FastTelemetryRecord* records, uint8_t count, uint8_t flags) {
+void writeFastTelemetryFrame(Stream& stream, FastTelemetryRecord* records, uint8_t count,
+                             uint8_t flags, bool extended = false) {
   FastTelemetryHeader header;
   header.magic[0] = 'N';
   header.magic[1] = 'X';
-  header.version = 3;
+  header.version = extended ? 4 : 3;
   header.flags = flags;
   header.count = count;
-  header.payload_len = count * sizeof(FastTelemetryRecord);
+  const uint16_t recordSize = extended ? FAST_TELEM_EXTENDED_RECORD_SIZE
+                                       : FAST_TELEM_CORE_RECORD_SIZE;
+  header.payload_len = count * recordSize;
   header.timestamp_ms = millis();
   header.checksum = 0;
 
   uint16_t checksum = checksumBytes((const uint8_t*)&header, sizeof(header) - sizeof(header.checksum));
-  checksum = (uint16_t)(checksum + checksumBytes((const uint8_t*)records, header.payload_len));
+  if (extended) {
+    checksum = (uint16_t)(checksum + checksumBytes(
+        (const uint8_t*)records, header.payload_len));
+  } else {
+    for (uint8_t i = 0; i < count; ++i) {
+      checksum = (uint16_t)(checksum + checksumBytes(
+          (const uint8_t*)&records[i], FAST_TELEM_CORE_RECORD_SIZE));
+    }
+  }
   header.checksum = checksum;
 
   stream.write((const uint8_t*)&header, sizeof(header));
   if (header.payload_len > 0) {
-    stream.write((const uint8_t*)records, header.payload_len);
+    if (extended) {
+      stream.write((const uint8_t*)records, header.payload_len);
+    } else {
+      for (uint8_t i = 0; i < count; ++i) {
+        stream.write((const uint8_t*)&records[i], FAST_TELEM_CORE_RECORD_SIZE);
+      }
+    }
   }
   stream.flush();
 }
@@ -486,7 +504,18 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
   EXO_PROFILE(COMMAND);
 
   token.trim();        // Remove any trailing white space
+  // Bluetooth clients may frame commands with ';' before the newline.
+  // Accept that legacy framing as well as newline-only USB commands.
+  while (token.endsWith(";")) {
+    token.remove(token.length() - 1);
+    token.trim();
+  }
   token.toLowerCase(); // Set all characters to lowercase
+
+  // Bluetooth and USB use the same ASCII command dispatcher. `fromBluetooth`
+  // only gates the OLED remote namespace below; pose commands such as
+  // set_finger_angles and set_gesture intentionally remain available on the
+  // HC-05 path and return their normal delimited acknowledgements there.
 
   String cmd = getArg(token, 0, ':'); // Get the command part before the first colon
   int id = -1; // Default to -1 if not found
@@ -494,11 +523,19 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
 
   // Assist owns all actuators, including READY while the operator enables it.
   // Heavy bus queries and every competing setter are rejected during ownership.
-  if (exo.isAssistBusy() && !(cmd.startsWith("assist_") || cmd == "stop" || cmd == "disable" ||
+  if (exo.isAssistBusy() && !(cmd.startsWith("assist_") || cmd == "remote" || cmd == "stop" || cmd == "disable" ||
       cmd == "reset_motors" ||
       cmd == "info" || cmd == "help" || cmd == "get_telemetry_fast" ||
       cmd == "get_utc_time" || cmd == "io_profile" || cmd == "loop_stats")) {
     commandPrint(F("ERROR: assist owns motor control; stop assist first")); return;
+  }
+  if (cmd == "remote") {
+    if (!fromBluetooth) {
+      commandPrint(F("ERROR: remote commands require Bluetooth"));
+      return;
+    }
+    remoteMenuReply(remoteMenuHandle(exo, getArg(token, 1)));
+    return;
   }
   if (cmd.startsWith("assist_")) {
     int fields = 0;
@@ -771,9 +808,15 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
         uint8_t id = exo.getMotorIDByIndex(i);
         exo.enableTorque(id, true);
       }
+      commandPrint(F("OK: motors enabled"));
     } else {
       id = getArgMotorID(exo, token, 1);
-      if (id != -1) exo.enableTorque(id, true);
+      if (id != -1) {
+        exo.enableTorque(id, true);
+        commandPrint(F("OK: motor enabled"));
+      } else {
+        commandPrint(F("ERROR: enable requires a valid motor ID or ALL"));
+      }
     }
 
   } else if (cmd == "enable_ids") {
@@ -793,9 +836,15 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
         uint8_t id = exo.getMotorIDByIndex(i);
         exo.enableTorque(id, false);
       }
+      commandPrint(F("OK: motors disabled"));
     } else {
       id = getArgMotorID(exo, token, 1);
-      if (id != -1) exo.enableTorque(id, false);
+      if (id != -1) {
+        exo.enableTorque(id, false);
+        commandPrint(F("OK: motor disabled"));
+      } else {
+        commandPrint(F("ERROR: disable requires a valid motor ID or ALL"));
+      }
     }
 
   } else if (cmd == "disable_ids") {
@@ -1421,74 +1470,6 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
     }
     commandPrint("OK: stop");
 
-  } else if (cmd == "calibrate_rom") {
-    // Impedance range-of-motion calibration for ONE joint in ONE direction.
-    // Usage: calibrate_rom:<id>:<flex|extend>
-    // Requires the global mode to already be CURRENT (set_control_mode:all:current).
-    // The endstop is reported asynchronously on a ROM_CAL_RESULT line; this ack
-    // only says the sweep was accepted and armed.
-    id = getArgMotorID(exo, token, 1);
-    String dirArg = getArg(token, 2);
-    dirArg.trim(); dirArg.toLowerCase();
-    if (id == -1) {
-      commandPrint(F("ERROR: calibrate_rom requires a valid motor ID"));
-    } else if (dirArg != "flex" && dirArg != "extend") {
-      commandPrint(F("ERROR: calibrate_rom direction must be flex or extend"));
-    } else {
-      RomCalDirection dir = (dirArg == "flex") ? ROM_CAL_DIR_FLEX
-                                               : ROM_CAL_DIR_EXTEND;
-      if (exo.beginRomCalibration((uint8_t)id, dir)) {
-        commandPrint("OK: calibrate_rom id=" + String(id) + " dir=" + dirArg);
-      } else {
-        commandPrint(F("ERROR: calibrate_rom needs CURRENT mode, a reachable "
-                       "idle joint, and no sweep already running"));
-      }
-    }
-
-  } else if (cmd == "calibrate_rom_gesture") {
-    // Impedance ROM calibration for a whole GESTURE axis in one direction.
-    // Usage: calibrate_rom_gesture:<gesture>:<flex|extend>
-    // The gesture (thumb/index/middle/ring/pinky/wrist, or any angle-addressable
-    // gesture) is decomposed into the motors its flex posture drives -- the same
-    // motors set_finger_angles moves -- and each is swept in turn. In a dual
-    // build a name that exists on both sides sweeps both. One ROM_CAL_RESULT
-    // line is emitted per motor. Requires the global mode to be CURRENT.
-    String gestureArg = getArg(token, 1);
-    gestureArg.trim();
-    String dirArg = getArg(token, 2);
-    dirArg.trim(); dirArg.toLowerCase();
-    if (gestureArg.length() == 0) {
-      commandPrint(F("ERROR: calibrate_rom_gesture requires a gesture name"));
-    } else if (dirArg != "flex" && dirArg != "extend") {
-      commandPrint(F("ERROR: calibrate_rom_gesture direction must be flex or extend"));
-    } else {
-      uint8_t gestureIds[N_MOTORS];
-      uint8_t gestureCount = gc.resolveGestureMotorIds(gestureArg, gestureIds, N_MOTORS);
-      RomCalDirection dir = (dirArg == "flex") ? ROM_CAL_DIR_FLEX
-                                               : ROM_CAL_DIR_EXTEND;
-      if (gestureCount == 0) {
-        commandPrint("ERROR: calibrate_rom_gesture unknown or non-addressable "
-                     "gesture: " + gestureArg);
-      } else if (!exo.canStartRomCalibration()) {
-        commandPrint(F("ERROR: calibrate_rom_gesture needs CURRENT mode and no "
-                       "sweep already running"));
-      } else {
-        // ACK FIRST, then start. beginRomCalibrationBatch emits one
-        // ROM_CAL_RESULT per motor (including aborted lines for offline motors)
-        // as it runs; the host reads exactly `motors` of those AFTER this ack,
-        // so the ack must reach the wire before the first result line. Ordering
-        // it after the batch would let an offline motor's result frame arrive
-        // before the ack and be misread as the reply.
-        commandPrint("OK: calibrate_rom_gesture " + gestureArg + " dir=" +
-                     dirArg + " motors=" + String(gestureCount));
-        exo.beginRomCalibrationBatch(gestureIds, gestureCount, dir);
-      }
-    }
-
-  } else if (cmd == "cancel_rom") {
-    exo.cancelRomCalibration();
-    commandPrint(F("OK: cancel_rom"));
-
   } else if (cmd == "set_command_timeout") {
     unsigned long timeoutMs = (unsigned long)getArg(token, 1).toInt();
     exo.setDirectCommandTimeout(timeoutMs);
@@ -1913,7 +1894,13 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
     commandPrint("OLED disabled.");
 
   } else if (token == "oled:status") {
-    commandPrint(oledEnabled() ? "OLED ENABLED" : "OLED DISABLED");
+    if (!oledEnabled()) {
+      commandPrint("OLED DISABLED");
+    } else if (oledRemoteMenuVisible()) {
+      commandPrint("OLED ENABLED REMOTE_MENU_OPEN");
+    } else {
+      commandPrint("OLED ENABLED REMOTE_MENU_CLOSED");
+    }
   
   } else if (token == "help") {
     commandPrint(F(" ================================== List of commands ======================================"));
@@ -2014,9 +2001,6 @@ void parseMessage(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& imu, 
     commandPrint(F(" set_flip              |  ID/NAME:0/1         | // Set motor direction flip (1=inverted, 0=normal)"));
     commandPrint(F(" get_flip              |  ID/NAME/ALL         | // Get motor direction flip status"));
     commandPrint(F(" calibrate_exo         |  VALUE:VALUE         | // start the calibration routine for the exo"));
-    commandPrint(F(" calibrate_rom         |  ID:FLEX/EXTEND      | // Impedance ROM sweep of one joint (needs CURRENT mode); reports ROM_CAL_RESULT"));
-    commandPrint(F(" calibrate_rom_gesture |  NAME:FLEX/EXTEND    | // Impedance ROM sweep of every motor a gesture drives (thumb/wrist span several)"));
-    commandPrint(F(" cancel_rom            |                      | // Abort a running impedance ROM sweep and return the joint home"));
     commandPrint(F(" get_imu               |                      | // Returns list of accel & gyro values"));
     commandPrint(F(" set_yaw_angle         |  ID/NAME:ANGLE       | // Set motor angle via IMU wrist angle"));
     commandPrint(F(" oled                  |  VALUE               | // Turn OLED on/off, get status"));

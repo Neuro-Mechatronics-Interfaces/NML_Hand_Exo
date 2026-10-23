@@ -14,7 +14,7 @@ ceiling. The former half-degree step/settle controller is replaced.
    `Assist Protocol: assist-v3`; a firmware version alone is insufficient.
 2. Apply the correct side-specific calibration and hard ROM limits. The Assist
    tab targets every joint on the active GUI side(s) by integer ID. Its shared
-   defaults are threshold **0.002 N m**, velocity gain **100 deg/s per N m**, and
+   defaults are threshold **0.0025 N m**, velocity gain **100 deg/s per N m**, and
    maximum current **300 mA/joint**. Optional identified dynamics are separate
    from the simulator's illustrative plant model. No enabled unselected motor
    is allowed.
@@ -42,7 +42,7 @@ ceiling. The former half-degree step/settle controller is replaced.
 
 | Concept | Firmware implementation |
 |---|---|
-| Goal velocity | `gain * clamp(filtered_effort_mA, -intent_cap, intent_cap)` |
+| Goal velocity | `gain * clamp(suprathreshold(filtered_effort_mA), -intent_cap, intent_cap)` |
 | Persistent goal | Integrate velocity using the measured per-joint observation interval |
 | Lead | Grow toward 12 degrees at 24 deg/s internally while active; emitted target is slew-limited to 8 deg/s with 32 deg/s² acceleration limiting |
 | Intent gate | 30 ms above threshold; no former 0.15-degree deflection/settling gate |
@@ -53,10 +53,10 @@ ceiling. The former half-degree step/settle controller is replaced.
 | Physical/environmental endstop | Supplied by the mechanism/environment; no firmware soft endstop |
 | Hard ROM | Both integrated goal and emitted reference stay inside calibrated limits plus 2-degree margin; no angle wrapping |
 
-Default configured threshold is `0.002 / 0.00115 = 1.739... mA`; velocity gain is
+Default configured threshold is `0.0025 / 0.00115 = 2.174... mA`; velocity gain is
 `100 * 0.00115 = 0.115 deg/s/mA`. The intent ceiling is
 `0.25 / 0.00115 = 217.391... mA`, giving a maximum internal intent velocity
-of 20 deg/s. The emitted motor target is separately limited to 8 deg/s to
+of approximately 25 deg/s. The emitted motor target is separately limited to 8 deg/s to
 avoid ringing when effort or lead changes quickly.
 The approximate motor torque constant is a conversion convention, not an
 anatomical joint-torque calibration. Controller tuning defaults reside in
@@ -69,7 +69,20 @@ as `enable_torque_assist(..., threshold_Nm=...)`, is the software control for
 the effort deadzone. The firmware computes the effective per-joint deadzone as
 
 ```
-max(configured threshold, 0.00575 N m, 3 * measured resting-current noise)
+max(configured threshold, 0.00115 N m, 3 * measured resting-current noise)
+```
+
+The detrended effort is smoothed by a One-Euro filter before this comparison.
+Its minimum cutoff is 12 Hz, its derivative cutoff is 12 Hz, and its adaptive
+beta is 0.02. This is a light low-pass at the nominal 50--100 Hz service rate:
+it attenuates faster motor-current fluctuations while increasing the cutoff
+for a sustained, rapidly changing effort. After activation, the requested
+velocity uses only the suprathreshold effort:
+
+```
+effective_effort_mA = sign(filtered_effort_mA) *
+                     max(0, abs(filtered_effort_mA) - effective_deadzone_mA)
+requested_velocity_deg_s = gain * effective_effort_mA
 ```
 
 Raise the floor to suppress small effort fluctuations; the live effective value
@@ -158,9 +171,8 @@ With positions in raw motor degrees, the configurable observer is:
 ```
 a = (velocity - previous_velocity) / dt
 raw_mA = (J*a + B*velocity + C*sign(velocity)) / Kt - measured_current
-alpha = dt / (0.20 + dt)
-effort_mA += alpha * (raw_mA + relaxed_current_bias - effort_mA)
-D = max(configured_threshold_mA, 5, 3*relaxed_current_noise_mA)
+effort_mA = one_euro(raw_mA + relaxed_current_bias)
+D = max(configured_threshold_mA, 1, 3*relaxed_current_noise_mA)
 ```
 
 `J`, `B`, `C` default to **zero**: filtered holding-current residual is a
@@ -282,7 +294,7 @@ Legacy configuration checks `assist-v2`/`assist-v3` metadata so v1 firmware cann
 velocity gain as a step size. All settings are volatile and all setters require OFF.
 
 ```python
-exo.enable_torque_assist([16], threshold_Nm=.002,
+exo.enable_torque_assist([16], threshold_Nm=.0025,
                         velocity_gain_deg_s_per_Nm=100, current_cap_mA=300)
 # Renew at ~250 ms during automatic baseline collection and active use.
 exo.heartbeat_assist()

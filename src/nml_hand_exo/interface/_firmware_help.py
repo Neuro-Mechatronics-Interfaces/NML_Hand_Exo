@@ -107,9 +107,6 @@ FIRMWARE_HELP_TEXT = """ ================================== List of commands ===
  set_flip              |  ID/NAME:0/1         | // Set motor direction flip (1=inverted, 0=normal)
  get_flip              |  ID/NAME/ALL         | // Get motor direction flip status
  calibrate_exo         |  VALUE:VALUE         | // start the calibration routine for the exo
- calibrate_rom         |  ID:FLEX/EXTEND      | // Impedance ROM sweep of one joint (needs CURRENT mode); reports ROM_CAL_RESULT
- calibrate_rom_gesture |  NAME:FLEX/EXTEND    | // Impedance ROM sweep of every motor a gesture drives (thumb/wrist span several)
- cancel_rom            |                      | // Abort a running impedance ROM sweep and return the joint home
  get_imu               |                      | // Returns list of accel & gyro values
  set_yaw_angle         |  ID/NAME:ANGLE       | // Set motor angle via IMU wrist angle
  oled                  |  VALUE               | // Turn OLED on/off, get status

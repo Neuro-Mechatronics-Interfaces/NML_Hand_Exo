@@ -27,7 +27,9 @@ struct Stream {
 #define CMD_SERIAL commandPort
 #define TELEM_SERIAL telemetryPort
 #define COMMAND_SERIAL bluetoothPort
-struct FastTelemetryRecord { uint8_t data[61] = {}; };
+struct FastTelemetryRecord { uint8_t data[79] = {}; };
+constexpr uint16_t FAST_TELEM_CORE_RECORD_SIZE = 61;
+constexpr uint16_t FAST_TELEM_EXTENDED_RECORD_SIZE = 79;
 enum { FAST_TELEM_METHOD_FAILED };
 struct NMLHandExo {
   uint8_t getFastTelemetryRecords(const uint8_t*, uint8_t count, FastTelemetryRecord*,

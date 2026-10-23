@@ -342,10 +342,13 @@ errors distinguish no reply, a partial seven-byte header and a partial payload,
 and identify the command and binary CDC port. This recovery does not replay
 the timed-out operation or add retries to a telemetry poll.
 
-Telemetry responses carry the NX v3 packed frame in a Protobuf `bytes` field.
+Telemetry responses carry the NX v3 core frame in a Protobuf `bytes` field.
 That preserves its compact fixed-size records, units, provenance, timestamps,
 and control-loop observability, reusing the SDK checksum and record validation.
-The Protobuf bytes bound is 1200 bytes for the 18-motor frame. Protobuf
+An explicit `telemetry_fields=3` request selects the NX v4 extended record,
+which adds the contiguous XL/XC330 table feedback block while retaining the
+same outer envelope and decoder path. The Protobuf bytes bound is 1500 bytes
+for the largest 18-motor extended frame. Protobuf
 overhead does not make this already-binary payload smaller; the gain is removing
 text request parsing/formatting and keeping binary traffic off the text reader.
 

@@ -2,6 +2,8 @@
 .venv
 .handexo
 .idea
+!src/android/.idea/
+!src/android/.idea/icon.svg
 .vscode
 .ipynb_checkpoints/
 .worktrees/
@@ -31,6 +33,13 @@ output_data/
 # Images (exclude from data folders, but allow docs)
 gesture_classifier/*.png
 *.png
+!src/android/app/src/main/res/mipmap-xxxhdpi/
+!src/android/app/src/main/res/mipmap-xxxhdpi/exo_remote_icon.png
+!src/android/app/src/main/res/drawable-nodpi/
+!src/android/app/src/main/res/drawable-nodpi/controller_reference.png
+!src/android/app/src/main/res/drawable-nodpi/icon_remote.png
+!src/android/app/src/main/res/drawable-nodpi/icon_terminal.png
+!src/android/app/src/main/res/drawable-nodpi/icon_joints.png
 !docs/website_jekyll/assets/images/**
 !docs/assets/*.png
 

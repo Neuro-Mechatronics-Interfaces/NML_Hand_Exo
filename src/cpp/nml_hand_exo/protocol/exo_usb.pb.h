@@ -180,6 +180,8 @@ typedef struct _exo_usb_Request {
     exo_usb_Gesture gesture;
     bool has_text_command;
     char text_command[192];
+    bool has_telemetry_fields;
+    uint32_t telemetry_fields;
 } exo_usb_Request;
 
 typedef struct _exo_usb_Discovery {
@@ -240,7 +242,7 @@ typedef struct _exo_usb_AssistStatus {
     float intent_detect_delay_s;
 } exo_usb_AssistStatus;
 
-typedef PB_BYTES_ARRAY_T(1200) exo_usb_Response_nx_frame_t;
+typedef PB_BYTES_ARRAY_T(1500) exo_usb_Response_nx_frame_t;
 typedef struct _exo_usb_Response {
     uint32_t sequence;
     exo_usb_Status status;
@@ -304,7 +306,7 @@ extern "C" {
 #define exo_usb_Gesture_init_default             {"", false, ""}
 #define exo_usb_BatchResult_init_default         {false, 0, false, 0, false, 0, false, 0, false, 0, false, 0}
 #define exo_usb_JointModel_init_default          {0, 0, 0, 0, 0}
-#define exo_usb_Request_init_default             {0, _exo_usb_Command_MIN, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, 0, false, exo_usb_JointModel_init_default, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, exo_usb_FingerAngles_init_default, false, exo_usb_Gesture_init_default, false, ""}
+#define exo_usb_Request_init_default             {0, _exo_usb_Command_MIN, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, 0, false, exo_usb_JointModel_init_default, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, exo_usb_FingerAngles_init_default, false, exo_usb_Gesture_init_default, false, "", false, 0}
 #define exo_usb_Discovery_init_default           {0, 0, "", 0, 0, _exo_usb_CdcRole_MIN, "", 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}
 #define exo_usb_AssistJointStatus_init_default   {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, false, 0, false, 0}
 #define exo_usb_AssistStatus_init_default        {_exo_usb_AssistState_MIN, _exo_usb_AssistReason_MIN, false, 0, false, 0, false, 0, 0, {exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default, exo_usb_AssistJointStatus_init_default}, false, 0, false, 0, false, 0, false, 0}
@@ -313,7 +315,7 @@ extern "C" {
 #define exo_usb_Gesture_init_zero                {"", false, ""}
 #define exo_usb_BatchResult_init_zero            {false, 0, false, 0, false, 0, false, 0, false, 0, false, 0}
 #define exo_usb_JointModel_init_zero             {0, 0, 0, 0, 0}
-#define exo_usb_Request_init_zero                {0, _exo_usb_Command_MIN, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, 0, false, exo_usb_JointModel_init_zero, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, exo_usb_FingerAngles_init_zero, false, exo_usb_Gesture_init_zero, false, ""}
+#define exo_usb_Request_init_zero                {0, _exo_usb_Command_MIN, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, 0, false, exo_usb_JointModel_init_zero, 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}, false, exo_usb_FingerAngles_init_zero, false, exo_usb_Gesture_init_zero, false, "", false, 0}
 #define exo_usb_Discovery_init_zero              {0, 0, "", 0, 0, _exo_usb_CdcRole_MIN, "", 0, {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0}}
 #define exo_usb_AssistJointStatus_init_zero      {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, false, 0, false, 0, false, 0}
 #define exo_usb_AssistStatus_init_zero           {_exo_usb_AssistState_MIN, _exo_usb_AssistReason_MIN, false, 0, false, 0, false, 0, 0, {exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero, exo_usb_AssistJointStatus_init_zero}, false, 0, false, 0, false, 0, false, 0}
@@ -348,6 +350,7 @@ extern "C" {
 #define exo_usb_Request_finger_angles_tag        7
 #define exo_usb_Request_gesture_tag              8
 #define exo_usb_Request_text_command_tag         9
+#define exo_usb_Request_telemetry_fields_tag     10
 #define exo_usb_Discovery_schema_version_tag     1
 #define exo_usb_Discovery_protocol_version_tag   2
 #define exo_usb_Discovery_firmware_version_tag   3
@@ -438,7 +441,8 @@ X(a, STATIC,   OPTIONAL, MESSAGE,  joint_model,       5) \
 X(a, STATIC,   REPEATED, FLOAT,    values,            6) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  finger_angles,     7) \
 X(a, STATIC,   OPTIONAL, MESSAGE,  gesture,           8) \
-X(a, STATIC,   OPTIONAL, STRING,   text_command,      9)
+X(a, STATIC,   OPTIONAL, STRING,   text_command,      9) \
+X(a, STATIC,   OPTIONAL, UINT32,   telemetry_fields,  10)
 #define exo_usb_Request_CALLBACK NULL
 #define exo_usb_Request_DEFAULT (const pb_byte_t*)"\x10\x01\x00"
 #define exo_usb_Request_joint_model_MSGTYPE exo_usb_JointModel
@@ -539,7 +543,7 @@ extern const pb_msgdesc_t exo_usb_Response_msg;
 #define exo_usb_FingerAngles_size                36
 #define exo_usb_Gesture_size                     66
 #define exo_usb_JointModel_size                  25
-#define exo_usb_Request_size                     538
+#define exo_usb_Request_size                     544
 #define exo_usb_Response_size                    2010
 
 #ifdef __cplusplus

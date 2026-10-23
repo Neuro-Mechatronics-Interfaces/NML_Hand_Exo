@@ -12,7 +12,7 @@ from PyQt5.QtWidgets import (
 # Keep the operator-facing starting values together here. These are GUI
 # defaults only; firmware still validates every value and applies its own
 # safety limits.
-ASSIST_DEFAULT_THRESHOLD_NM = 0.002
+ASSIST_DEFAULT_THRESHOLD_NM = 0.0025
 ASSIST_DEFAULT_SETTLE_VELOCITY_DEG_S = 4.50
 ASSIST_DEFAULT_SETTLE_POSE_DRIFT_DEG = 3.50
 ASSIST_DEFAULT_VELOCITY_GAIN_DEG_S_PER_NM = 240.0
@@ -65,7 +65,8 @@ class AssistPanel(QWidget):
         self.threshold = spin(.00115, .230, ASSIST_DEFAULT_THRESHOLD_NM, 5, .001)
         self.threshold.setToolTip(
             "Minimum effort required before assistance activates. The effective "
-            "deadzone is max(this value, 0.00575 N m, 3 × measured resting-current noise). "
+            "deadzone is max(this value, 0.00115 N m, 3 × measured resting-current noise). "
+            "Assist scales with effort above that effective deadzone. "
             "This does not relax the startup velocity/angle settling check."
         )
         self.settle_velocity = spin(

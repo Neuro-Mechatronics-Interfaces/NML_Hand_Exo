@@ -314,7 +314,7 @@ def test_assist_panel_requires_v3_and_uses_simulator_defaults(qapp):
     panel.set_connection(True, [(16, "index")], {"assist_protocol": "assist-v2"})
     assert not panel.toggle.isEnabled()
     panel.set_connection(True, [(16, "index")], {"assist_protocol": "assist-v3"})
-    assert panel.threshold.value() == .002
+    assert panel.threshold.value() == .0025
     assert "deadzone" in panel.threshold.toolTip().lower()
     assert panel.settle_velocity.value() == 4.5
     assert panel.settle_drift.value() == 3.5
@@ -361,12 +361,12 @@ def test_enable_torque_assist_is_one_request_with_simulator_units(protocol):
     exo.enable_torque_assist([11, 16, 19])
     if protocol == 'protobuf-v1':
         exo.device.assist_command.assert_called_once_with(
-            'assist_enable', [11, 16, 19], (.002/.00115, 100*.00115, 300., 0., 0., 0.), timeout=2.)
+            'assist_enable', [11, 16, 19], (.0025/.00115, 100*.00115, 300., 0., 0., 0.), timeout=2.)
         exo.info.assert_not_called()
         exo._command_transaction.assert_not_called()
     else:
         exo._command_transaction.assert_called_once_with(
-            'assist_enable:1.73913043:0.115:300:0:0:0:11:16:19', expected='OK: assist_enable', timeout=2.)
+            'assist_enable:2.17391304:0.115:300:0:0:0:11:16:19', expected='OK: assist_enable', timeout=2.)
 
 
 @pytest.mark.parametrize('params', [dict(threshold_Nm=float('nan')), dict(current_cap_mA=911),

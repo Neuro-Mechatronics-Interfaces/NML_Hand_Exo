@@ -17,7 +17,7 @@ Python (host PC)
        (src/nml_hand_exo/interface/_interfaces.py)
        |
       | USB serial  → DEBUG_SERIAL  = Serial   (1000000 baud)
-       | BT HC-05    → COMMAND_SERIAL = Serial3  (115200 baud, D13=TX D14=RX)
+       | BT HC-05    → COMMAND_SERIAL = Serial3  (57600 baud, D13=TX D14=RX)
        |
 Arduino OpenRB-150
   loop() polls both channels identically
@@ -65,34 +65,11 @@ version
 
 Text responses are terminated with `;`. `SerialComm.receive()` reads until `;` is seen.
 
-### Pulsed ROM calibration (v0.9.0)
-
-`calibrate_rom:<id>:<flex|extend>` retains its command and acknowledgement.
-The sweep applies 80--150 mA pulses in 5 mA increments, initially 150 ms on
-and 200 ms at zero commanded current. Position feedback after each pulse
-corrects the model. Valid moving pulses can refine its gain with the time
-constant and load parameters held fixed. These are volatile model changes.
-
-`ROM_CAL_RESULT` retains its existing fields and adds `pulses=<count>`,
-`fit_samples=<count>`, and `model_gain=<deg/s/mA>` (or `nan` if unavailable).
-Results also include `reason=<token>`, `pulse_on_ms=<last duration>`,
-`max_pulse_on_ms=<longest duration>`, `recoveries=<count>`, `angle=<last valid angle>`,
-and `limit_min` / `limit_max` in absolute degrees. The reason distinguishes
-position-read failure, pulse overrun, command watchdog, external stop, disabled
-torque, changed command/mode, current-write failure, direction reversal, and
-stored-limit termination. Existing status values and command arguments are unchanged.
-Status `limit` means the stored joint boundary stopped the sweep; it is not a
-newly discovered physical endstop. Only `status=ok` supplies an endstop for Apply.
-A failed position read immediately zeros current and waits 200 ms before retrying
-the same amplitude with fresh feedback (up to three recoveries). The invalid pulse
-cannot update gain or endstop detection. Further failures, external stops or disable
-commands abort. The measured control path, not the predictor, enforces termination.
+### USB NX reply routing
 
 USB NX replies stay on the primary CDC, regardless of the text-only
 `set_reply_route`, and are not copied to the Bluetooth UART.
-A Bluetooth-origin NX request still receives its UART frame. ROM register I/O
-uses bounded 10 ms transactions; command handling services ROM between buffered
-lines so a request burst cannot starve the pulse deadline.
+A Bluetooth-origin NX request still receives its UART frame.
 
 ### Fast telemetry binary frame
 
@@ -102,12 +79,13 @@ The following describes the legacy version-1 frame, still supported by the SDK:
 
 `get_telemetry_fast:<id>:<id>...` returns one compact binary frame on the serial
 stream. `get_telemetry_fast:all` returns all firmware-managed motors. The frame
-starts with magic bytes `NX`, version `1`, followed by fixed-size records with
-DXL ID, error flag, present current, raw present velocity, position ticks,
-absolute angle in centidegrees, and relative angle in centidegrees. Header
-`flags` reports the firmware read method: `2` = fastSyncRead, `3` = syncRead,
-`1` = short-timeout fallback individual reads, `0` = failed. This command is
-intended for GUI polling because it avoids multiple text round trips per motor.
+starts with magic bytes `NX`, followed by fixed-size records with DXL ID, error
+flag, present current, raw present velocity, position ticks, absolute angle in
+centidegrees, and relative angle in centidegrees. Header `flags` reports the
+firmware read method: `2` = fastSyncRead, `3` = syncRead, `1` = short-timeout
+fallback individual reads, `0` = failed. The default core frame remains NX v3
+with 61-byte records and is intended for GUI polling because it avoids multiple
+text round trips per motor.
 
 NX v3 records retain the v2 prefix and append the little-endian fields
 `goal_cdeg`, `secondary_goal_cdeg`, `reference_cdeg`, `position_error_cdeg`,
@@ -122,6 +100,15 @@ bit 6 (`FAST_CONTROL_TORQUE_DETRENDED_VALID`) marks it valid; when a motor is
 disabled and stationary, the valid value is zero, while motion can contribute
 an inferred dynamic effort. This reuses the existing 61-byte record and does
 not change the Protobuf envelope.
+
+Protobuf `GET_TELEMETRY_FAST` may set `Request.telemetry_fields=3` (bits 0 and
+1: core plus extended) to request NX v4 79-byte records. The v4 suffix reads the
+contiguous XL/XC330 control-table range 120..147 in one bus transaction and
+reports realtime tick, moving and moving-status, present PWM, velocity/position
+trajectories, input voltage, temperature, and backup-ready. `control_flags` bit
+7 marks that suffix valid; model-estimated or failed records leave those fields
+unavailable. Core polls do not carry the suffix, so the normal frame size and
+USB rate are unchanged.
 
 Assist startup qualification is configured independently from the effort
 deadzone. Protobuf command `ASSIST_SETTLE_CONFIG` (25) carries
@@ -199,6 +186,20 @@ loaded. IDs whose position could not be read during startup are omitted from
 the packet rather than rejecting every target. For one connected nine-motor
 hand the reply is therefore `motors=9 ... skipped_offline=9`; all requested
 targets are still validated before the reachable subset is transmitted.
+
+The Bluetooth remote exposes one preparation macro for direct pose controls:
+
+```text
+remote:ready_curpos
+OK: remote ready_curpos motors=9 rebooted=0;
+```
+
+`remote:ready_curpos` closes the OLED remote lease, re-probes configured motor
+IDs, reboots reachable motors that report a nonzero Dynamixel hardware-error
+status, selects `CURRENT_POSITION`, applies a 300 mA per-motor current limit,
+and re-enables torque. Unreachable IDs are skipped for dual builds; a motor
+that still fails after reboot causes an `ERROR: remote ready_curpos ...`
+response and the preparation is not considered successful.
 
 `get_gesture_angle` replies with a single line of `name=code` pairs:
 
@@ -390,96 +391,14 @@ shadow_stop
 
 See [shadow_contact_phase1.md](shadow_contact_phase1.md) for the bench workflow.
 
-### Impedance range-of-motion (ROM) calibration
+### Removed: impedance range-of-motion (ROM) auto-calibration
 
-Firmware **0.8.0** adds an on-device impedance sweep that discovers a joint's
-endstop in one direction by pushing on it under current control and watching for
-motion, rather than by asking a wearer to move to their extremes:
-
-```text
-set_control_mode:all:current
-enable:11
-calibrate_rom:11:flex
-calibrate_rom:11:extend
-cancel_rom
-```
-
-- `calibrate_rom:<explicit ID>:<flex|extend>` arms a sweep for **one joint in
-  one direction**. The host orchestrates a full six-joint, two-direction sweep
-  itself; the firmware does one at a time. Bare motor names are accepted by the
-  parser but discouraged — they are ambiguous in dual firmware (use the ID).
-- The global mode must already be `current` before arming. The command fails
-  (returns `ERROR:`) if the mode is not `current`, the joint is unreachable, the
-  joint is in an auxiliary position hold, or a sweep is already running.
-- The sweep runs as a **non-blocking on-device state machine** serviced from the
-  main loop — it does not block command handling, the direct-control watchdog,
-  or the current governor. It ramps current slowly from a low start, watches the
-  joint angle, and at the first real motion resolves the commanded-current sign
-  for that joint (so it is flip-flag agnostic). When the joint begins to creep it
-  applies a small extra "nudge" current; if the joint then resists (stops moving)
-  the current angle is taken as the endstop. It then returns the joint to the
-  angle it started from via a bounded `CURRENT_POSITION` hold.
-- Hard safety bounds: an absolute current ceiling well below `MOTOR_CURRENT_LIMIT`
-  (`ROM_CAL_MAX_CURRENT_MA`, 350 mA default), an overall per-sweep watchdog
-  (`ROM_CAL_TIMEOUT_MS`, 15 s), and the existing per-command joint-limit clamp in
-  `setGoalCurrent`, which always stops current that would drive a joint past its
-  calibrated limit. All sweep tuning lives in the labeled `ROM_CAL_*` block in
-  `config.h`; that block's header documents which knob to turn for a faster,
-  gentler, or more/less sensitive sweep.
-- The endstop is **reported, not applied.** The firmware does not overwrite the
-  live joint limits; the host decides whether to adopt the result with
-  `set_motor_limits` / `set_upper_limit` / `set_lower_limit`.
-- `cancel_rom` aborts a running sweep, zeroes current, and returns the joint
-  home. Safe to call when idle.
-
-The endstop arrives asynchronously (after the arming `OK:` ack) on a single
-line:
-
-```text
-OK: calibrate_rom id=11 dir=flex
-ROM_CAL_RESULT: id=11 dir=flex home=228.45 endstop=262.10 current_mA=145 status=ok
-```
-
-`status` is one of `ok` (endstop found), `ceiling` (reached the current ceiling
-without moving — `endstop=nan`), `timeout` (watchdog fired — `endstop=nan`), or
-`aborted` (cancelled or a precondition changed mid-sweep — `endstop=nan`).
-
-Python: `HandExo.calibrate_rom(id, "flex"|"extend")` arms the sweep, waits for
-the `ROM_CAL_RESULT` line, and returns a parsed dict
-(`id`, `dir`, `home`, `endstop` (float or `None`), `current_mA`, `status`).
-`HandExo.cancel_rom()` aborts.
-
-**By gesture.** `calibrate_rom_gesture:<gesture>:<flex|extend>` calibrates a
-whole functional axis in one command. The gesture — `thumb`, `index`, `middle`,
-`ring`, `pinky`, `wrist`, or any angle-addressable gesture — is decomposed *by
-the firmware* into the motors its flex posture drives (the same motors
-`set_finger_angles` moves), and each is swept in turn. This keeps the
-gesture→motor map (thumb = thumbadd/thumbrot/thumbflex, wrist = wrist/wrist2,
-the fingers one motor each) a single firmware-side source of truth rather than
-duplicating it on the host. In a dual build a name present on both sides sweeps
-both. One `ROM_CAL_RESULT` line is emitted per motor; the arming ack reports how
-many:
-
-```text
-OK: calibrate_rom_gesture thumb dir=flex motors=3
-ROM_CAL_RESULT: id=13 dir=flex home=220.79 endstop=210.40 current_mA=150 status=ok
-ROM_CAL_RESULT: id=14 dir=flex home=232.23 endstop=248.10 current_mA=165 status=ok
-ROM_CAL_RESULT: id=15 dir=flex home=122.76 endstop=140.55 current_mA=150 status=ok
-```
-
-Each motor is swept sequentially with the same non-blocking state machine and
-the same safety bounds as the single-joint form; an unreachable motor in the set
-is reported (`status=aborted`) and skipped rather than aborting the rest.
-`cancel_rom` cancels the whole gesture campaign, not just the current motor.
-
-Python: `HandExo.calibrate_rom_gesture(gesture, "flex"|"extend")` returns a
-**list** of per-motor result dicts. `examples/09_auto_cal_rom/` drives the six
-axes wrist/thumb/index/middle/ring/pinky this way.
-
-> Safety: this endpoint deliberately drives current into a joint that is on a
-> participant's hand. Keep `ROM_CAL_MAX_CURRENT_MA` conservative, keep a hand on
-> `cancel_rom`, and confirm the reported `home` angle matches where the joint
-> actually started before adopting any endstop.
+The on-device impedance sweep added in firmware 0.8.0 (`calibrate_rom`,
+`calibrate_rom_gesture`, `cancel_rom`, and the asynchronous `ROM_CAL_RESULT` /
+`ROM_CAL_PULSE` lines) has been removed to recover program storage on the
+OpenRB-150. The firmware no longer recognizes these commands. Joint limits are
+set with the operator-driven GUI calibration dialog or `calibrate_exo.py`, and
+written with `set_motor_limits`.
 
 ---
 
@@ -489,7 +408,7 @@ axes wrist/thumb/index/middle/ring/pinky this way.
 |------------------|----------------|-------|----------------------|
 | USB debug        | Serial         | 1000000 | USB port             |
 | Dynamixel bus    | Serial1        | 1000000 | JST DXL connector    |
-| HC-05 Bluetooth  | Serial3        | 115200 | D13 (TX), D14 (RX)   |
+| HC-05 Bluetooth  | Serial3        | 57600  | D13 (TX), D14 (RX)   |
 
 All three constants are defined in `src/cpp/nml_hand_exo/config.h`:
 `DEBUG_BAUD_RATE`, `DYNAMIXEL_BAUD_RATE`, `COMMAND_BAUD_RATE`.
@@ -514,8 +433,9 @@ one-byte baud-index register. It is a maintenance/recovery command, not a
 throughput knob for this OpenRB build; changing only one motor takes it off the
 active 1 Mbps bus until the controller/motor rates are made equal again.
 
-HC-05 factory default is 9600. The firmware is configured for 115200 (`COMMAND_BAUD_RATE`).
-If you swap an HC-05 module, use AT command mode to set it to 115200 before use.
+The firmware is configured for 57600 (`COMMAND_BAUD_RATE`). If you swap an
+HC-05 module with a different UART setting, use AT command mode to set it to
+57600 before use.
 
 ---
 
@@ -545,7 +465,6 @@ breaks the corresponding Python code.
 | `GESTURE_ANGLES: <name>=<code>,<degrees> ...` | `_hand_exo.py:parse_gesture_angle_pairs`, `udp_gesture_receiver.py` | Combined joint positions / NGA2 pose acks |
 | `GESTURE_RESULT: reached=N ...` | `udp_gesture_receiver.py`, `udp_gesture_gui.py` | Asynchronous move verdicts |
 | `SHADOW: {enabled: ...}` plus `Motor N: {...}` | `_hand_exo.py:get_shadow_telemetry` | Buffered read-only current/position/contact evidence |
-| `ROM_CAL_RESULT: id=N dir=.. home=.. endstop=.. current_mA=.. status=..` | `_hand_exo.py:_parse_rom_result` | Impedance ROM sweep endstop (async, firmware >= 0.8.0) |
 
 Regex used: `re.search(r"name:\s*(\w+)", line)` and `line.split("absolute_angle:")`.
 
@@ -637,7 +556,7 @@ when the GUI passes a `name_to_id` mapping. See [docs/dual_exo_architecture.md](
 | Constant                | Value    | Meaning                              |
 |-------------------------|----------|--------------------------------------|
 | `DEBUG_BAUD_RATE`       | 1000000  | USB serial baud                      |
-| `COMMAND_BAUD_RATE`     | 115200   | HC-05 Bluetooth baud (firmware side) |
+| `COMMAND_BAUD_RATE`     | 57600    | HC-05 Bluetooth baud (firmware side; override with `EXO_BT_BAUD_RATE`) |
 | `DYNAMIXEL_BAUD_RATE`   | 1000000  | Dynamixel bus baud                   |
 | `DYNAMIXEL_RETURN_DELAY`| 0        | Status response delay (2 us units)  |
 | `MOTOR_CURRENT_LIMIT`   | 910      | XC330-T288 current cap per motor (mA) |
@@ -670,10 +589,6 @@ Upload → board flashes LED 4× and prints `"Exo device ready to receive comman
 
 
 ### Protobuf USB and I/O profiling
-
-Firmware v0.9.1 adds adaptive 40-ms shaped Auto-ROM pulses and asynchronous
-`ROM_CAL_PULSE` observations. `get_joint_model` also reports per-direction pulse
-response statistics; see [the v0.9.1 procedure](v0.9.1_pulse_calibration.md).
 
 The Protobuf transport reserves the second CDC for bounded nanopb request/reply
 frames. Protobuf-v2 discovery sends a side-effect-free framed `HELLO` and reads a

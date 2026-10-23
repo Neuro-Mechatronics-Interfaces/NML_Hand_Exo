@@ -43,9 +43,6 @@ PROTOBUF_RPC_COMMANDS = frozenset(
 PROTOBUF_PRIMARY_TEXT_COMMANDS = frozenset(
     {
         "calibrate_exo",
-        "calibrate_rom",
-        "calibrate_rom_gesture",
-        "cancel_rom",
         "check_limits",
         "clear_joint_trigger",
         "current_status",

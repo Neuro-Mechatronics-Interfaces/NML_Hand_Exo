@@ -170,9 +170,11 @@ the toggle always selects raw measured torque. The table keeps both signals visi
 
 ## Phase-1 shadow telemetry
 
-Normal fast telemetry deliberately reads position only because burst reads of
-multiple registers previously destabilized the Dynamixel bus. Phase-1 shadow
-telemetry uses a separate, opt-in scheduler:
+Normal fast telemetry reads the contiguous 126..135 block (present current,
+velocity, and position) in one grouped transaction. Protobuf callers may opt
+into the extended 120..147 block, which adds the other contiguous feedback and
+status registers without changing the outer NX/Protobuf envelope. Phase-1
+shadow telemetry remains a separate, opt-in scheduler:
 
 1. The GUI configures explicit target IDs and starts the sampler.
 2. Firmware reads one register per loop service interval, alternating current
@@ -195,30 +197,7 @@ path.
 - [ ] Reflash OpenRB-150 with `utils.cpp` fix; verify Torque column populates
 - [ ] Per-column enable/disable checkbox to reduce serial traffic
 
-## Asynchronous automatic ROM results
-
-Dual-CDC text frames are split into ordinary command replies and asynchronous
-`ROM_CAL_RESULT` events. `flush_input()` clears only ordinary replies, so a new
-telemetry request cannot erase a completed sweep. `SerialWorker` drains ROM events
-on every work-loop iteration, including while idle, and emits `line_received` to
-advance the GUI ROM queue. Blocking SDK callers use `read_rom_result()` to consume
-one event without dropping later results. These are alternative consumers of the
-same event queue, not independent subscriptions.
-
-Previously the result occupied the ordinary reply queue and was commonly flushed
-by the next NX poll. The motor could finish while the GUI waited for its 60-second
-result timeout. Regression coverage is in `tests/test_rom_async_events.py`.
-Auto-ROM now issues one explicit-ID request at a time on the selected GUI side,
-accepts only matching ID/direction results, and aborts the run after a rejected
-request or a 30-second missing-result timeout. An absent opposite hand is never
-part of a single-side GUI campaign.
-The event queue is bounded to 256 lines; an overflowing queue drops its oldest
-event. This separation applies to `DualSerialComm`; the legacy single-port SDK
-retains its synchronous text-result reader.
-
-See [model and ROM timing settings](v0.9.0_implementation.md#model-speed-versus-automatic-rom-timing).
-
-### Plot recovery after missing data
+## Plot recovery after missing data
 
 The Monitor table and Assist-effort plot share a horizontal splitter (table left,
 plot right). Drag its divider to resize them; neither pane collapses. Without
@@ -234,13 +213,8 @@ create gaps rather than repeating the old values. Plot histories retain gap
 positions, but `finite_curve_data()` sends pyqtgraph only finite coordinates plus
 an explicit connection mask. This avoids all-NaN axis data while preserving gaps
 and measured/estimated boundaries. The live X window advances even when all
-curves are empty, and old ROM markers do not pin it to an expired time range.
+curves are empty.
 `tests/test_torque_plot_recovery.py` exercises recovery using real pyqtgraph curves.
-
-<!-- graphviz:docs/figures/rom_result_delivery.dot -->
-![GraphViz diagram](figures/rom_result_delivery.svg)
-<!-- /graphviz:docs/figures/rom_result_delivery.dot -->
-
 
 ## Measuring rates and selecting the USB protocol
 

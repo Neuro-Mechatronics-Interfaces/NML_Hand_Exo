@@ -103,7 +103,6 @@ class AutoSerialComm(BaseComm):
     def flush_input(self): return self.backend.flush_input()
     def is_connected(self): return bool(self.backend and self.backend.is_connected())
     def fast_telemetry_device(self): return self.backend.fast_telemetry_device()
-    def drain_async_lines(self): return self.backend.drain_async_lines()
     def close(self):
         if self.backend: self.backend.close()
     def disconnect(self): self.close()

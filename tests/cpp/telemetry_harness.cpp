@@ -12,10 +12,20 @@ const int N_MOTORS = 3, PULSE_RESOLUTION = 4096;
 const int DYNAMIXEL_PRESENT_BLOCK_LENGTH = 10, DYNAMIXEL_PRESENT_BLOCK_ADDRESS = 126;
 const int DYNAMIXEL_PRESENT_CURRENT_OFFSET = 0, DYNAMIXEL_PRESENT_VELOCITY_OFFSET = 2;
 const int DYNAMIXEL_PRESENT_POSITION_OFFSET = 6;
+const int DYNAMIXEL_EXTENDED_BLOCK_LENGTH = 28, DYNAMIXEL_EXTENDED_BLOCK_ADDRESS = 120;
+const int DYNAMIXEL_EXTENDED_REALTIME_TICK_OFFSET = 0;
+const int DYNAMIXEL_EXTENDED_MOVING_OFFSET = 2;
+const int DYNAMIXEL_EXTENDED_MOVING_STATUS_OFFSET = 3;
+const int DYNAMIXEL_EXTENDED_PRESENT_PWM_OFFSET = 4;
+const int DYNAMIXEL_EXTENDED_VELOCITY_TRAJECTORY_OFFSET = 16;
+const int DYNAMIXEL_EXTENDED_POSITION_TRAJECTORY_OFFSET = 20;
+const int DYNAMIXEL_EXTENDED_INPUT_VOLTAGE_OFFSET = 24;
+const int DYNAMIXEL_EXTENDED_TEMPERATURE_OFFSET = 26;
+const int DYNAMIXEL_EXTENDED_BACKUP_READY_OFFSET = 27;
+const int DXL_LIB_OK = 0, PRESENT_VELOCITY = 128;
 const float XC330_T288_TORQUE_CONSTANT = 0.00115f;
 enum {FAST_TELEM_METHOD_FAILED, FAST_TELEM_METHOD_FALLBACK_READ,
       FAST_TELEM_METHOD_FAST_SYNC_READ, FAST_TELEM_METHOD_SYNC_READ, FAST_TELEM_METHOD_MODEL, FAST_TELEM_METHOD_CONTROL_CACHE};
-enum {ROM_CAL_IDLE, ROM_CAL_RAMP, ROM_CAL_RETURN, ROM_CAL_DONE};
 // RECORD_DECLARATIONS
 namespace DYNAMIXEL {
 struct XELInfoSyncRead_t { uint8_t id, error; uint8_t* p_recv_buf; };
@@ -46,6 +56,8 @@ struct Bus {
     }
     return partial ? 1 : info->xel_count;
   }
+  int32_t readControlTableItem(int, uint8_t, uint32_t) { return 0; }
+  int getLastLibErrCode() const { return 1; }
 };
 struct NMLHandExo {
   Bus dxl_;
@@ -54,7 +66,6 @@ struct NMLHandExo {
   AssistJoint assistJoints_[3];
   bool isAssistBusy() const { return assistBusy; }
   const int numMotors_ = N_MOTORS;
-  uint8_t romCalPhase_ = ROM_CAL_IDLE;
   std::string motorControlMode_ = "CURRENT_POSITION";
   float jointLimits_[3][2] = {{-189,2840},{0,360},{0,360}};
   float zeroOffsets_[3] = {0, 10, 0}, goalAngle_[3] = {300, 200, 0};
@@ -71,13 +82,15 @@ struct NMLHandExo {
   bool modeControlsPosition() const { return motorControlMode_ == "CURRENT_POSITION"; }
   bool modeControlsCurrent() const { return motorControlMode_ == "CURRENT_POSITION" || motorControlMode_ == "CURRENT"; }
   bool getFastTelemetryRecord(uint8_t, FastTelemetryRecord&);
-  uint8_t getFastTelemetryRecords(const uint8_t*, uint8_t, FastTelemetryRecord*, uint8_t&, uint32_t);
+  uint8_t getFastTelemetryRecords(const uint8_t*, uint8_t, FastTelemetryRecord*, uint8_t&, uint32_t, uint32_t=1);
   bool motionActive() const;
   bool telemetryEstimated();
   void serviceJointModels();
   void fillModelRecord(int, FastTelemetryRecord&);
   void fillControlTelemetry(int, FastTelemetryRecord&);
   void updateTelemetryObserver(int, FastTelemetryRecord&);
+  int16_t readPresentCurrentMa(uint8_t, bool& ok) { ok = false; return 0; }
+  bool readPresentPositionTicks(uint8_t, int32_t&) { return false; }
 };
 // FIRMWARE_IMPLEMENTATION
 int main() {
@@ -128,10 +141,6 @@ int main() {
   assert(exo.dxl_.reads == 4 && records[1].sources == 0x22);
   assert(records[1].velocity_raw < 0);
   exo.directCommandActive_[1] = false;
-  exo.romCalPhase_ = ROM_CAL_RAMP;
-  testNow += 1000;
-  sample();
-  assert(exo.dxl_.reads == 4);
   exo.assistBusy = true;
   auto& assist = exo.assistJoints_[1];
   assist.begin(150, testNow);

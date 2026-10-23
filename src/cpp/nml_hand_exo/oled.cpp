@@ -33,6 +33,18 @@ static ExoState sState = EXO_READY;
 static ExoState sLastPainted = static_cast<ExoState>(0xFF);
 static uint32_t sNextAllowedMs = 0;
 static uint32_t sStartupCompleteMs = 0;
+static bool sRemoteMenuVisible = false;
+static bool sRemoteMenuDirty = false;
+static String sRemoteTitle;
+static String sRemoteLine1;
+static String sRemoteLine2;
+static String sRemoteLine3;
+static bool sRemoteBluetoothLive = false;
+static bool sBluetoothActivityVisible = false;
+static bool sBluetoothActivityDirty = false;
+static uint32_t sBluetoothActivityUntilMs = 0;
+static String sBluetoothActivityText;
+static constexpr uint32_t OLED_BT_ACTIVITY_MS = 900;
 
 // ---- Helpers ----
 static bool i2cPresent(uint8_t addr) {
@@ -101,6 +113,66 @@ static void oledDisplayText(const String& text) {
 
   sDisplay.setCursor(x, y);
   sDisplay.println(text);
+  sDisplay.display();
+}
+
+static void oledDisplayRemoteMenu() {
+  sDisplay.clearDisplay();
+  sDisplay.setTextSize(1);
+  sDisplay.setTextColor(SSD1306_WHITE);
+  sDisplay.setFont(NULL);
+  // The ordinary menu uses the first row for the previous item. This removes
+  // the redundant REMOTE header and keeps the three-item scroll window
+  // together: previous, selected, next. Other remote pages retain a short
+  // title because their first row is not a navigation item.
+  const bool navigationPage = sRemoteTitle == F("REMOTE");
+  if (navigationPage) {
+    sDisplay.setCursor(0, 0);
+    sDisplay.println(sRemoteLine1);
+    sDisplay.setCursor(0, 8);
+    sDisplay.println(sRemoteLine2);
+    sDisplay.setCursor(0, 16);
+    sDisplay.println(sRemoteLine3);
+  } else {
+    sDisplay.setCursor(0, 0);
+    sDisplay.println(sRemoteTitle);
+    sDisplay.setCursor(0, 8);
+    sDisplay.println(sRemoteLine1);
+    sDisplay.setCursor(0, 16);
+    sDisplay.println(sRemoteLine2);
+    sDisplay.setCursor(0, 24);
+    sDisplay.println(sRemoteLine3);
+  }
+  if (sRemoteBluetoothLive) {
+    // Compact Bluetooth rune, inset from the right edge so an enclosure lip
+    // cannot hide its outer stroke or the adjacent menu text.
+    const int16_t x = OLED_SCREEN_WIDTH - 16;
+    const int16_t y = 1;
+    sDisplay.drawLine(x + 3, y, x + 3, y + 10, SSD1306_WHITE);
+    sDisplay.drawLine(x + 3, y, x + 8, y + 4, SSD1306_WHITE);
+    sDisplay.drawLine(x + 8, y + 4, x + 3, y + 6, SSD1306_WHITE);
+    sDisplay.drawLine(x + 3, y + 5, x + 8, y + 8, SSD1306_WHITE);
+    sDisplay.drawLine(x + 8, y + 8, x + 3, y + 10, SSD1306_WHITE);
+  }
+  sDisplay.display();
+}
+
+static void oledDisplayBluetoothActivity() {
+  sDisplay.clearDisplay();
+  sDisplay.setTextSize(1);
+  sDisplay.setTextColor(SSD1306_WHITE);
+  sDisplay.setFont(NULL);
+  sDisplay.setCursor(0, 0);
+  sDisplay.println(F("BT RX"));
+  sDisplay.setCursor(0, 8);
+  // Keep the diagnostic focused on the command prefix. A valid heartbeat
+  // therefore reads "remote:heart"; the trailing semicolon/newline cannot
+  // obscure the useful character payload.
+  sDisplay.println(sBluetoothActivityText.substring(0, 12));
+  sDisplay.setCursor(0, 16);
+  sDisplay.println(F("Serial3 input observed"));
+  sDisplay.setCursor(0, 24);
+  sDisplay.println(F("parsing..."));
   sDisplay.display();
 }
 
@@ -175,6 +247,71 @@ void oledSetState(ExoState s) {
   }
 }
 
+void oledShowRemoteMenu(const String& title, const String& line1,
+                        const String& line2, const String& line3,
+                        bool bluetoothLive) {
+  sRemoteTitle = title;
+  sRemoteLine1 = line1;
+  sRemoteLine2 = line2;
+  sRemoteLine3 = line3;
+  sRemoteBluetoothLive = bluetoothLive;
+  sRemoteMenuVisible = true;
+  sRemoteMenuDirty = true;
+
+  // The normal loop will render this on its next OLED tick.  Render here as
+  // well when possible so a Bluetooth command cannot be acknowledged before
+  // the menu is visible, and so the remote path does not depend on another
+  // state update waking the display renderer.
+  const uint32_t now = millis();
+  if (oledEnabled() && !sBluetoothActivityVisible && now >= sStartupCompleteMs &&
+      (int32_t)(now - sNextAllowedMs) >= 0) {
+    oledDisplayRemoteMenu();
+    sRemoteMenuDirty = false;
+    sNextAllowedMs = now + OLED_UPDATE_PERIOD_MS;
+  }
+}
+
+void oledShowAssistFocus(const String& title, const String& line1,
+                         const String& line2, const String& line3,
+                         bool bluetoothLive) {
+  // The focused diagnostic uses the same compact four-line renderer as the
+  // remote menu. Keeping one renderer preserves the Bluetooth glyph and the
+  // OLED rate limiter while allowing the remote state machine to swap in live
+  // Assist content without doing display work from the motor-control loop.
+  oledShowRemoteMenu(title, line1, line2, line3, bluetoothLive);
+}
+
+void oledShowBluetoothActivity(const String& message) {
+  if (!oledEnabled()) return;
+
+  const uint32_t now = millis();
+  if (sBluetoothActivityVisible && sBluetoothActivityText == message &&
+      (int32_t)(now - sBluetoothActivityUntilMs) < 0) {
+    return;
+  }
+
+  sBluetoothActivityText = message;
+  sBluetoothActivityVisible = true;
+  sBluetoothActivityDirty = true;
+  sBluetoothActivityUntilMs = now + OLED_BT_ACTIVITY_MS;
+
+  if (now >= sStartupCompleteMs) {
+    oledDisplayBluetoothActivity();
+    sBluetoothActivityDirty = false;
+    sNextAllowedMs = now + OLED_UPDATE_PERIOD_MS;
+  }
+}
+
+bool oledRemoteMenuVisible() {
+  return oledEnabled() && sRemoteMenuVisible;
+}
+
+void oledHideRemoteMenu() {
+  sRemoteMenuVisible = false;
+  sRemoteMenuDirty = false;
+  sLastPainted = static_cast<ExoState>(0xFF);
+}
+
 ExoState oledGetState() {
   return sState;
 }
@@ -226,9 +363,26 @@ void oledTick() {
   if (millis() < sStartupCompleteMs) return;
 
   const uint32_t now = millis();
+  if (sBluetoothActivityVisible &&
+      (int32_t)(now - sBluetoothActivityUntilMs) >= 0) {
+    sBluetoothActivityVisible = false;
+    sBluetoothActivityDirty = false;
+    if (sRemoteMenuVisible) sRemoteMenuDirty = true;
+    else sLastPainted = static_cast<ExoState>(0xFF);
+  }
   if (now < sNextAllowedMs) return;
 
-  if (sState != sLastPainted) {
+  if (sBluetoothActivityVisible) {
+    if (sBluetoothActivityDirty) {
+      oledDisplayBluetoothActivity();
+      sBluetoothActivityDirty = false;
+    }
+  } else if (sRemoteMenuVisible) {
+    if (sRemoteMenuDirty) {
+      oledDisplayRemoteMenu();
+      sRemoteMenuDirty = false;
+    }
+  } else if (sState != sLastPainted) {
     // Render new state with appropriately sized text
     String txt = String(oledGetStateText(sState));
     oledDisplayText(txt);

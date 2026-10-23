@@ -81,3 +81,22 @@ const __FlashStringHelper* oledGetStateText(ExoState s);
 
 /** Run the startup animation sequence (blocking for ~3 seconds). */
 void oledStartupAnimation();
+
+/** Render the Bluetooth remote menu above the normal exo-state screen. */
+void oledShowRemoteMenu(const String& title, const String& line1,
+                        const String& line2, const String& line3,
+                        bool bluetoothLive = false);
+
+/** Render the focused Assist diagnostic view on the OLED. */
+void oledShowAssistFocus(const String& title, const String& line1,
+                         const String& line2, const String& line3,
+                         bool bluetoothLive = false);
+
+/** Show a short OLED-only diagnostic when Bluetooth input is observed. */
+void oledShowBluetoothActivity(const String& message);
+
+/** Return whether the remote menu currently owns the OLED renderer. */
+bool oledRemoteMenuVisible();
+
+/** Return OLED ownership to the normal exo-state renderer. */
+void oledHideRemoteMenu();

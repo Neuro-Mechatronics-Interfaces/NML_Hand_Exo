@@ -81,7 +81,6 @@ struct NMLHandExo {
   }
   void stopAllDirectControl() { ++stops; }
   void stopDirectControl(uint8_t) { ++stops; }
-  void serviceRomCalibration() {}
   uint8_t getFastTelemetryRecords(uint8_t* ids, uint8_t count, FastTelemetryRecord* out,
                                   uint8_t& method, int) {
     ++reads; method = 3;

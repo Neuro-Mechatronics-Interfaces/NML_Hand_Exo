@@ -29,8 +29,6 @@ def test_info_selects_transport_without_motion_or_user_checkbox(monkeypatch, pro
     assert device.is_split == (count==2)
     probe.close.assert_called_once()
     assert [c.args[0] for c in probe.send_command.call_args_list] == ['set_reply_route:both','debug:off']
-    device.drain_async_lines()
-    selected.return_value.drain_async_lines.assert_called_once()
 
 
 def test_reversed_binary_port_discovery_closes_both_probes(monkeypatch):

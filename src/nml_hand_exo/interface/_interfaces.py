@@ -38,10 +38,6 @@ class BaseComm:
         """Return the raw byte stream carrying fast telemetry, if supported."""
         return None
 
-    def drain_async_lines(self):
-        """Return asynchronous device events independently of command replies."""
-        return []
-
 
 class TCPComm(BaseComm):
     def __init__(self, ip, port=5001, timeout=5, verbose=False):
@@ -217,7 +213,6 @@ class DualSerialComm(BaseComm):
         self._cmd = None
         self._telem = None
         self._replies = queue.Queue(maxsize=self.MAX_QUEUED_REPLIES)
-        self._async_lines = queue.Queue(maxsize=self.MAX_QUEUED_REPLIES)
         self._telemetry = collections.deque(maxlen=self.MAX_TELEMETRY_LINES)
         self._reader = None
         self._reader_error = None
@@ -225,7 +220,6 @@ class DualSerialComm(BaseComm):
 
     def connect(self):
         try:
-            self.drain_async_lines()  # a new session cannot consume old ROM results
             self._open_and_probe()
         except Exception:
             self.close()
@@ -338,13 +332,7 @@ class DualSerialComm(BaseComm):
 
     def _publish_reply(self, frame: str):
         """Queue a reply frame, discarding the oldest if the cap is reached."""
-        reply_lines = []
-        for line in frame.splitlines():
-            if line.strip().startswith(("ROM_CAL_RESULT:", "ROM_CAL_PULSE:")):
-                self._queue_latest(self._async_lines, line.strip())
-            else:
-                reply_lines.append(line)
-        frame = "\n".join(reply_lines).strip()
+        frame = frame.strip()
         if frame:
             self._queue_latest(self._replies, frame)
 
@@ -363,22 +351,6 @@ class DualSerialComm(BaseComm):
             target.put_nowait(value)
         except queue.Full:
             pass
-
-    def drain_async_lines(self):
-        """Drain ROM results; flush_input deliberately preserves these events."""
-        lines = []
-        while True:
-            try:
-                lines.append(self._async_lines.get_nowait())
-            except queue.Empty:
-                return lines
-
-    def read_async_line(self, timeout):
-        """Consume one event for synchronous SDK ROM callers, keeping later ones."""
-        try:
-            return self._async_lines.get(timeout=max(0.0, timeout))
-        except queue.Empty:
-            return ""
 
     def telemetry_lines(self):
         """Snapshot of recent unsolicited telemetry / debug lines."""

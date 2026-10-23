@@ -465,6 +465,7 @@ class HandExo(object):
         self,
         timeout: float = 0.5,
         motor_ids: list[int] | tuple[int, ...] | None = None,
+        telemetry_fields: int | str | None = None,
     ) -> dict[int, dict[str, float | int | bool | str | None]]:
         """Read the firmware's compact binary telemetry frame.
 
@@ -473,13 +474,35 @@ class HandExo(object):
         current, raw velocity, and raw position ticks. NX v2 also supplies
         per-field sources and per-sample UTC/uptime. NX v3 adds the firmware's
         read-only control-loop target, position error, applied goal current,
-        assist state, effort, and sustained-detector timers. Unavailable values
-        are None.
+        assist state, effort, and sustained-detector timers. NX v4 keeps that
+        fixed record and appends optional XL/XC330 table feedback. Pass
+        ``telemetry_fields="extended"`` (Protobuf transport) to request the
+        contiguous 120..147 block; unavailable values are None.
         """
+        if telemetry_fields is None:
+            telemetry_fields_value = None
+        elif isinstance(telemetry_fields, str):
+            names = {"core": 1, "standard": 1, "extended": 3}
+            try:
+                telemetry_fields_value = names[telemetry_fields.lower()]
+            except KeyError as exc:
+                raise ValueError("telemetry_fields must be 'core' or 'extended'") from exc
+        else:
+            telemetry_fields_value = int(telemetry_fields)
+            if telemetry_fields_value not in (1, 3):
+                raise ValueError("telemetry_fields must be 1 (core) or 3 (extended)")
+        if telemetry_fields_value is not None and not self._is_protobuf_transport():
+            raise RuntimeError("Extended telemetry fields require the Protobuf transport")
         binary_reader = getattr(self.device, "get_fast_frame", None)
         if self._is_protobuf_transport() and callable(binary_reader):
             import io
-            serial_dev = io.BytesIO(binary_reader(motor_ids, timeout=timeout))
+            if telemetry_fields_value is None:
+                frame = binary_reader(motor_ids, timeout=timeout)
+            else:
+                frame = binary_reader(
+                    motor_ids, timeout=timeout,
+                    telemetry_fields=telemetry_fields_value)
+            serial_dev = io.BytesIO(frame)
         else:
             stream_getter = getattr(self.device, "fast_telemetry_device", None)
             serial_dev = stream_getter() if callable(stream_getter) else None
@@ -521,13 +544,17 @@ class HandExo(object):
         magic, version, flags, count, payload_len, timestamp_ms, checksum = struct.unpack(
             header_fmt, header
         )
-        if magic != b"NX" or version not in (1, 2, 3):
+        if magic != b"NX" or version not in (1, 2, 3, 4):
             raise ValueError("Unsupported fast telemetry frame")
 
-        record_fmt = (
-            "<BBhiiiiBQIiiiihhHHHBB" if version == 3 else
-            ("<BBhiiiiBQI" if version == 2 else "<BBhiiii")
-        )
+        record_fmt = {
+            4: "<BBhiiiiBQIiiiihhHHHBBHBBhiiHBB",
+            3: "<BBhiiiiBQIiiiihhHHHBB",
+            2: "<BBhiiiiBQI",
+            1: "<BBhiiii",
+        }.get(version)
+        if record_fmt is None:
+            raise ValueError("Unsupported fast telemetry frame")
         record_len = struct.calcsize(record_fmt)
         if count > 32 or payload_len != count * record_len:
             raise ValueError("Invalid fast telemetry payload length")
@@ -594,6 +621,40 @@ class HandExo(object):
                     "control_state": fields[19],
                     "control_flags": fields[20],
                 })
+            elif version == 4:
+                unavailable = -2147483648
+                goal_cdeg, secondary_cdeg, reference_cdeg, error_cdeg = fields[10:14]
+                control_flags = fields[20]
+                raw_valid = bool(control_flags & (1 << 7))
+                record.update({
+                    "goal_angle": None if goal_cdeg == unavailable else goal_cdeg / 100.0,
+                    "secondary_goal_angle": (
+                        None if secondary_cdeg == unavailable else secondary_cdeg / 100.0
+                    ),
+                    "reference_angle": (
+                        None if reference_cdeg == unavailable else reference_cdeg / 100.0
+                    ),
+                    "position_error": (
+                        None if error_cdeg == unavailable else error_cdeg / 100.0
+                    ),
+                    "goal_current": fields[14],
+                    "assist_effort": fields[15],
+                    "intent_ms": fields[16],
+                    "release_ms": fields[17],
+                    "stall_ms": fields[18],
+                    "control_state": fields[19],
+                    "control_flags": control_flags,
+                    "table_feedback_valid": raw_valid,
+                    "realtime_tick_ms": fields[21] if raw_valid else None,
+                    "moving": bool(fields[22]) if raw_valid else None,
+                    "moving_status": fields[23] if raw_valid else None,
+                    "present_pwm": fields[24] if raw_valid else None,
+                    "velocity_trajectory_raw": fields[25] if raw_valid else None,
+                    "position_trajectory_ticks": fields[26] if raw_valid else None,
+                    "input_voltage": fields[27] / 10.0 if raw_valid else None,
+                    "present_temperature": fields[28] if raw_valid else None,
+                    "backup_ready": bool(fields[29]) if raw_valid else None,
+                })
             records[mid] = record
             offset += record_len
         return records
@@ -636,15 +697,6 @@ class HandExo(object):
         if not stages or sum(s["exclusive_us"] for s in stages.values()) != window:
             raise ValueError("Incomplete I/O profile reply")
         return dict(version=1, window_us=window, stages=stages)
-
-    def drain_async_events(self) -> list[str]:
-        """Consume queued ROM completion events on transports with an event queue.
-
-        DualSerialComm preserves these across telemetry polls and reply flushes.
-        This does not send a command or wait for a device response.
-        """
-        drain = getattr(self.device, "drain_async_lines", None)
-        return drain() if callable(drain) else []
 
     def get_hand_visualization_calibration(self, info: dict | None = None, *, timeout: float = 0.5) -> dict[int, dict]:
         """Read RAM calibration by DXL ID for the schematic hand display.
@@ -750,7 +802,7 @@ class HandExo(object):
         text = command + (":" + ":".join(suffix) if suffix else "")
         return self._command_transaction(text, expected=f"OK: {command}", timeout=timeout)
 
-    def configure_assist(self, motor_id: int, *, threshold_mA=0.002 / 0.00115,
+    def configure_assist(self, motor_id: int, *, threshold_mA=0.0025 / 0.00115,
                          gain_deg_s_per_mA=100.0 * 0.00115, current_cap_mA=300.0):
         """Configure assist-v2 while OFF; gain maps effort to goal velocity.
 
@@ -828,14 +880,16 @@ class HandExo(object):
             raise RuntimeError("Assist settling configuration requires assist-v2 firmware")
         return self._assist_command("assist_settle_config", values=values)
 
-    def enable_torque_assist(self, motor_ids, *, threshold_Nm=.002,
+    def enable_torque_assist(self, motor_ids, *, threshold_Nm=.0025,
                             velocity_gain_deg_s_per_Nm=100., current_cap_mA=300.,
                             inertia_Nm_s2_per_deg=0., viscous_Nm_s_per_deg=0., coulomb_Nm=0.):
         """Enable selected joints, automatically collect bias, then assist.
 
         ``threshold_Nm`` is the configurable floor of the activation deadzone.
-        Firmware uses the larger of this floor, 0.00575 N m (5 mA), and three
-        times the measured resting-current noise. It does not control the
+        Firmware uses the larger of this floor, 0.00115 N m (1 mA), and three
+        times the measured resting-current noise. Assist velocity is based on
+        effort above that effective deadzone, so it ramps from zero at the
+        activation boundary. It does not control the
         startup settling check, which independently uses the configured startup
         velocity and pose-drift tolerances.
 
@@ -3066,234 +3120,6 @@ class HandExo(object):
 
         """
         self.send_command(f"calibrate_exo:{mode}:{duration}")
-
-    def calibrate_rom(
-        self,
-        motor_id: int,
-        direction: str,
-        *,
-        wait: bool = True,
-        timeout: float = 55.0,
-    ):
-        """Run an impedance range-of-motion sweep for one joint and direction.
-
-        Firmware >= 0.8.0. Drives a single joint under current-mode control,
-        increasing effort while tracking measured net progress. A moved-then-stalled
-        joint reports its furthest measured angle as an endstop candidate.
-        Updated v0.9.1 starts at 40 mA with 40-ms shaped pulses, a 160-mA ceiling,
-        and at least 250 ms of rest,
-        adjusting amplitude by at most 6 mA toward a 0.65-degree response.
-        A per-direction response model and telemetry gain learn in RAM from
-        valid observations. Excess travel aborts; automatic return is disabled
-        by default. Current/travel bounds come from firmware ROM_CAL_* settings.
-
-        The global control mode MUST already be ``current`` (call
-        :meth:`set_control_mode` with ``"current"`` first) and the joint must be
-        reachable and idle. The firmware only ARMS the sweep on this call; the
-        endstop arrives asynchronously on a ``ROM_CAL_RESULT`` line, which this
-        method waits for and parses when ``wait`` is True.
-
-        The endstop is reported, not applied. To adopt it, write it back with
-        :meth:`set_motor_limits` / :meth:`set_motor_upper_limit` /
-        :meth:`set_motor_lower_limit` yourself.
-
-        Use an explicit integer DXL ID, not a bare name: names are ambiguous in
-        dual-hand firmware (see docs/serial_protocol.md).
-
-        Args:
-            motor_id (int): Explicit Dynamixel ID of the joint to calibrate.
-            direction (str): ``"flex"`` or ``"extend"`` on the gesture axis.
-            wait (bool): If True, block until the ROM_CAL_RESULT line arrives
-                (or ``timeout``) and return the parsed result dict. If False,
-                return the arming acknowledgement string and read the result
-                later with :meth:`read_rom_result`.
-            timeout (float): Seconds to wait for the result when ``wait`` is
-                True. The firmware bounds a sweep with its own ROM_CAL_TIMEOUT_MS
-                watchdog (45 s in v0.9.1), so allow headroom over that.
-
-        Returns:
-            dict | str: Parsed result dict when ``wait`` is True (keys ``id``,
-            ``dir``, ``home``, ``endstop`` (float or None), ``current_mA``,
-            ``status``); otherwise the raw arming acknowledgement string.
-
-        Raises:
-            ValueError: If ``direction`` is not "flex" or "extend".
-            ProtocolResponseError: If the firmware rejects the arming command
-                (wrong mode, unreachable joint, or a sweep already running).
-        """
-        normalized = str(direction).strip().lower()
-        if normalized not in ("flex", "extend"):
-            raise ValueError("direction must be 'flex' or 'extend'")
-        # Gate on firmware: pre-0.8.0 builds do not have calibrate_rom and would
-        # answer with "Unknown command" rather than a clean rejection.
-        self._require_firmware((0, 8, 0), "calibrate_rom")
-        command = f"calibrate_rom:{int(motor_id)}:{normalized}"
-        # The arming ack ("OK: calibrate_rom ...") is validated up front so a
-        # rejected sweep raises immediately instead of hanging in the wait loop.
-        self._command_transaction(command, expected="OK: calibrate_rom")
-        if not wait:
-            return f"OK: calibrate_rom id={int(motor_id)} dir={normalized}"
-        return self.read_rom_result(timeout=timeout)
-
-    def calibrate_rom_gesture(
-        self,
-        gesture: str,
-        direction: str,
-        *,
-        wait: bool = True,
-        per_motor_timeout: float = 55.0,
-    ):
-        """Impedance ROM sweep of every motor a gesture drives, one direction.
-
-        Firmware >= 0.8.0. The gesture (``thumb``, ``index``, ``middle``,
-        ``ring``, ``pinky``, ``wrist``, or any other angle-addressable gesture)
-        is decomposed *by the firmware* into the motors its flex posture drives
-        -- the same motors ``set_finger_angles`` moves -- and each is swept in
-        turn. Multi-motor gestures (``thumb`` spans thumbadd/thumbrot/thumbflex,
-        ``wrist`` spans wrist/wrist2) therefore calibrate several joints from one
-        command, and in a dual-hand build a name present on both sides sweeps
-        both. One ``ROM_CAL_RESULT`` line is produced per motor.
-
-        As with :meth:`calibrate_rom`, the global control mode must already be
-        ``current`` and the endstops are reported, not applied.
-
-        Args:
-            gesture (str): Gesture axis name (e.g. ``"thumb"``, ``"wrist"``).
-            direction (str): ``"flex"`` or ``"extend"``.
-            wait (bool): If True, collect and return one parsed result dict per
-                motor. If False, return the arming acknowledgement string; read
-                the per-motor results yourself with :meth:`read_rom_result`.
-            per_motor_timeout (float): Seconds to wait for each motor's result.
-
-        Returns:
-            list[dict] | str: One parsed result dict per motor when ``wait`` is
-            True (same keys as :meth:`calibrate_rom`); otherwise the raw arming
-            acknowledgement string.
-
-        Raises:
-            ValueError: If ``direction`` is not "flex" or "extend".
-            ProtocolResponseError: If the firmware rejects the command.
-        """
-        normalized = str(direction).strip().lower()
-        if normalized not in ("flex", "extend"):
-            raise ValueError("direction must be 'flex' or 'extend'")
-        self._require_firmware((0, 8, 0), "calibrate_rom_gesture")
-        command = f"calibrate_rom_gesture:{gesture}:{normalized}"
-        # The ack reports how many motors the gesture resolved to:
-        #   "OK: calibrate_rom_gesture thumb dir=flex motors=3"
-        ack = self._command_transaction(command, expected="OK: calibrate_rom_gesture")
-        if not wait:
-            return ack
-        n_motors = 1
-        m = re.search(r"motors=(\d+)", ack)
-        if m:
-            n_motors = int(m.group(1))
-        results = []
-        for _ in range(n_motors):
-            result = self.read_rom_result(timeout=per_motor_timeout)
-            results.append(result)
-            if result.get("status") in ("aborted", "timeout"):
-                break
-        return results
-
-    def cancel_rom(self) -> str:
-        """Abort a running impedance ROM sweep (single or gesture).
-
-        Cancels the whole campaign. v0.9.1 stops without an automatic return;
-        older firmware may command the joint back to its starting position.
-
-        Safe to call when no sweep is running. Firmware >= 0.8.0.
-        """
-        return self._command_transaction("cancel_rom", expected="OK: cancel_rom")
-
-    def read_rom_result(self, timeout: float = 55.0) -> dict:
-        """Wait for and parse the asynchronous ``ROM_CAL_RESULT`` telemetry line.
-
-        See :meth:`calibrate_rom`. Returns a dict with keys ``id`` (int),
-        ``dir`` (str), ``home`` (float), ``endstop`` (float or None when no
-        endstop was found), ``current_mA`` (float), and ``status`` (one of
-        ``ok``, ``ceiling``, ``timeout``, ``aborted``, ``limit``).
-        Pulsed v0.9 firmware also reports ``pulses``, ``fit_samples``, and
-        ``model_gain``. Gain updates are volatile and affect estimates only.
-
-        Raises:
-            TimeoutError: If no ROM_CAL_RESULT line arrives within ``timeout``.
-        """
-        read_event = getattr(self.device, "read_async_line", None)
-        if callable(read_event):
-            deadline = time.monotonic() + timeout
-            while time.monotonic() < deadline:
-                raw = read_event(max(0.0, deadline - time.monotonic()))
-                if not raw:
-                    break
-                if raw.startswith('ROM_CAL_RESULT:'):
-                    return self._parse_rom_result(raw)
-                if raw.startswith('ROM_CAL_PULSE:'):
-                    self.logger(raw)
-            raise TimeoutError(f"No ROM_CAL_RESULT received within {timeout:.1f} s")
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            raw = self._receive(
-                wait_until_return=True,
-                timeout=max(0.05, deadline - time.monotonic()),
-                warn_on_timeout=False,
-            )
-            if raw and "ROM_CAL_RESULT:" in raw:
-                for line in raw.splitlines():
-                    if "ROM_CAL_RESULT:" in line:
-                        return self._parse_rom_result(line)
-        raise TimeoutError(
-            f"No ROM_CAL_RESULT received within {timeout:.1f} s"
-        )
-
-    @staticmethod
-    def _parse_rom_result(line: str) -> dict:
-        """Parse one ``ROM_CAL_RESULT: k=v k=v ...`` line into a dict."""
-        # Strip a trailing command delimiter (the line self-frames with ';' so
-        # the dual-CDC transport publishes it as its own reply). SerialComm
-        # rewrites ';' to a newline, DualSerialComm consumes it as the frame
-        # terminator; strip either so the last field never keeps a stray ';'.
-        payload = line.split("ROM_CAL_RESULT:", 1)[1].strip().rstrip(";").strip()
-        fields: dict = {}
-        for token in payload.split():
-            if "=" not in token:
-                continue
-            key, value = token.split("=", 1)
-            fields[key] = value.rstrip(";")
-
-        def _as_float(value):
-            try:
-                number = float(value)
-                return number if math.isfinite(number) else None
-            except (TypeError, ValueError):
-                return None
-
-        endstop = fields.get("endstop")
-        result = {
-            "id": int(fields["id"]) if "id" in fields else None,
-            "dir": fields.get("dir"),
-            "home": _as_float(fields.get("home")),
-            # "nan" (no endstop found) parses to None rather than float('nan')
-            # so callers can test `if result["endstop"] is None`.
-            "endstop": None if endstop in (None, "nan") else _as_float(endstop),
-            "current_mA": _as_float(fields.get("current_mA")),
-            "status": fields.get("status"),
-        }
-        for key in ("pulses", "fit_samples", "pulse_on_ms", "max_pulse_on_ms", "recoveries",
-                    "response_samples", "no_motion_samples", "velocity_raw", "settle_quiet_ms",
-                    "ceiling_no_motion_pulses"):
-            if key in fields:
-                result[key] = int(fields[key])
-        if "model_gain" in fields:
-            result["model_gain"] = _as_float(fields["model_gain"])
-        for key in ("reason", "fit_reason", "pulse_stop", "response_reason", "settle_check"):
-            if key in fields:
-                result[key] = fields[key]
-        for key in ("angle", "limit_min", "limit_max", "max_excursion_deg", "predicted_deg", "observed_deg",
-                    "velocity_deg_s", "settle_span_deg", "net_travel_deg"):
-            if key in fields:
-                result[key] = _as_float(fields[key])
-        return result
 
     def enable_oled(self) -> str:
         """

@@ -7,7 +7,7 @@ has been observed. Keep an accessible power disconnect throughout.
 
 - [ ] Flash firmware version 0.2.15 (release 0.0.8) to the OpenRB-150.
 - [ ] Confirm the USB connection and Dynamixel bus are both 1 Mbps.
-- [ ] Confirm the HC-05 link, if used, is 115200 baud.
+- [ ] Confirm the HC-05 link, if used, is 57600 baud.
 - [ ] Run `handexo gui`, select the correct side/mode, and confirm detected DXL IDs.
 - [ ] In a single-side mode, confirm the other side is disabled by explicit ID.
 

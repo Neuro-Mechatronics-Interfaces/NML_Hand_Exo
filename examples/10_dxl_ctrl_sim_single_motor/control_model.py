@@ -84,7 +84,7 @@ class SimulationConfig:
     external_random_seed: int = 7
     collection_epoch_s: float = 1.0
     external_estimator_tau_s: float = 0.20
-    assist_detect_threshold_nm: float = 0.002
+    assist_detect_threshold_nm: float = 0.0025
     assist_detect_delay_s: float = 0.03
     external_assist_gain: float = 1.0
     external_assist_max_torque_nm: float = 0.50
@@ -615,8 +615,11 @@ class SingleMotorSimulation:
             self.secondary_assist_active = False
 
         if self.secondary_assist_active:
+            excess_torque = _sign(intent_torque) * max(
+                0.0, magnitude - threshold
+            )
             self.secondary_goal_velocity_deg_s = _clamp(
-                c.assist_velocity_deg_s_per_nm * intent_torque,
+                c.assist_velocity_deg_s_per_nm * excess_torque,
                 -abs(c.assist_velocity_deg_s_per_nm * abs(c.assist_torque_nm)),
                 abs(c.assist_velocity_deg_s_per_nm * abs(c.assist_torque_nm)),
             )

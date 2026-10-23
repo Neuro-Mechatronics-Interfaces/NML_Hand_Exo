@@ -50,8 +50,6 @@ arduino-cli compile --fqbn OpenRB-150:samd:OpenRB-150 --build-property "compiler
 The default OpenRB build is the current Protobuf-v2 transport with NX-v3
 telemetry (requires the checked-in nanopb runtime):
 
-Current firmware reports **0.9.1**, with measured 30-ms shaped pulse-response calibration. See [the v0.9.1 defaults and diagnostics](../../../docs/v0.9.1_pulse_calibration.md).
-
 ```bash
 arduino-cli compile --upload -p %COM% --fqbn OpenRB-150:samd:OpenRB-150 src/cpp/nml_hand_exo
 ```
@@ -133,7 +131,7 @@ The controller listens on:
 |----------------|----------------|-----------|------------------------------|
 | USB (commands) | `Serial`       | 1000000   | USB cable                    |
 | Dynamixel bus  | `Serial1`      | 1000000   | JST DXL connector            |
-| HC-05 (BT)     | `Serial3`      | 115200    | D13 (TX3) / D14 (RX3)        |
+| HC-05 (BT)     | `Serial3`      | 57600     | D13 (TX3) / D14 (RX3)        |
 
 Commands are plain ASCII, colon-delimited, one per line:
 
@@ -168,27 +166,6 @@ set_current:16:50                    # signed mA (current mode)
 stop:16                              # zero the direct goal
 ```
 
-### Impedance range-of-motion (ROM) calibration (firmware >= 0.8.0)
-
-Discovers a joint's endstop in one direction by pushing on it gently under current control and watching for motion, rather than asking the wearer to move to their extremes. One joint, one direction per command; the host orchestrates a full sweep.
-
-```text
-set_control_mode:all:current         # required first
-enable:11
-calibrate_rom:11:flex                # arm the sweep; endstop arrives async
-```
-
-The endstop is reported (not applied) on a `ROM_CAL_RESULT:` line, e.g.
-
-```text
-OK: calibrate_rom id=11 dir=flex
-ROM_CAL_RESULT: id=11 dir=flex home=228.45 endstop=262.10 current_mA=145 status=ok
-```
-
-`cancel_rom` aborts a running sweep and returns the joint home. Every sweep tuning value lives in the labeled `ROM_CAL_*` block in [`config.h`](config.h); see [`docs/serial_protocol.md`](../../../docs/serial_protocol.md) for the full behavior and safety notes.
-
-> **Safety**: this endpoint deliberately drives current into a joint on a participant's hand. Keep the current ceiling conservative, keep `cancel_rom` within reach, and confirm the reported `home` matches where the joint actually started before adopting any endstop.
-
 ---
 
 ## File map
@@ -207,7 +184,7 @@ ROM_CAL_RESULT: id=11 dir=flex home=228.45 endstop=262.10 current_mA=145 status=
 
 ## Host-side control
 
-The Python package under [`src/nml_hand_exo`](../../nml_hand_exo) drives this firmware over serial (`HandExo`), including a `calibrate_rom(...)` helper for the ROM sweep above. Python changes do not require re-flashing; only firmware or protocol changes do.
+The Python package under [`src/nml_hand_exo`](../../nml_hand_exo) drives this firmware over serial (`HandExo`). Python changes do not require re-flashing; only firmware or protocol changes do.
 
 The Assist GUI uses `assist-v3` one-click Enable: grouped selected-ID mode/hold
 setup, automatic initial baseline and activation. Current caps share the existing

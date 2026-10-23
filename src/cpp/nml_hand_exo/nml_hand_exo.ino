@@ -27,6 +27,7 @@ SOFTWARE.
 #include "config.h"
 #include "utils.h"
 #include "oled.h"
+#include "remote_menu.h"
 #include "nml_hand_exo.h"
 #include "gesture_controller.h"
 //#include <Adafruit_ISM330DHCX.h>
@@ -75,13 +76,38 @@ static constexpr uint16_t MAX_COMMAND_LEN = 192;
 /// immediately, so the loop can service every interface every pass.
 struct LineReader {
   String buf;
+#if DEBUG_BT_SERIAL3_RECEIVED_BYTES
+  String lastBytes;
+#endif
   bool overflowed = false;
 
+#if DEBUG_BT_SERIAL3_RECEIVED_BYTES
+  bool hasLastBytes() const { return lastBytes.length() > 0; }
+
+  void recordByte(uint8_t value) {
+    if (lastBytes.length() >= 48) return;
+    if (value >= 32 && value <= 126) {
+      lastBytes += static_cast<char>(value);
+    } else {
+      // Keep the OLED diagnostic character-oriented. Control or corrupted
+      // UART bytes are represented by a dot rather than hexadecimal text.
+      lastBytes += '.';
+    }
+  }
+#endif
+
   /// @brief Drain buffered bytes; returns true and fills `out` on a full line.
-  bool poll(Stream& stream, String& out) {
+  bool poll(Stream& stream, String& out, bool semicolonTerminator = false) {
+#if DEBUG_BT_SERIAL3_RECEIVED_BYTES
+    lastBytes = "";
+#endif
     while (stream.available() > 0) {
-      char c = (char)stream.read();
-      if (c == '\n') {
+      const uint8_t value = static_cast<uint8_t>(stream.read());
+#if DEBUG_BT_SERIAL3_RECEIVED_BYTES
+      recordByte(value);
+#endif
+      const char c = static_cast<char>(value);
+      if (c == '\n' || (semicolonTerminator && c == ';')) {
         if (overflowed) {
           // Discard the whole over-length line rather than emitting its tail
           // as if it were a command.
@@ -144,6 +170,8 @@ void setup() {
   if (oledInit()) {
     oledSetState(EXO_READY);
     oledStartupAnimation();  // Show brain animation for ~3 seconds, then "READY"
+  } else {
+    debugPrint(F("OLED init failed: check I2C wiring/address and OLED dimensions"));
   }
 
   // Setup exo
@@ -170,8 +198,6 @@ void setup() {
 }
 
 void loop() {
-  // Pulse cutoffs run before host traffic or peripheral work.
-  exo.serviceRomCalibration();
   exo.serviceAssist();
 #if EXO_AXON_USB
   gAxon.poll([](void* context, uint8_t id,
@@ -216,15 +242,13 @@ void loop() {
   // In dual-CDC mode CMD_SERIAL is the command port; in single-CDC fallback it
   // resolves to DEBUG_SERIAL (legacy behavior).
   // Handle at most one complete line per interface per pass. Parsing a command
-  // can perform I/O even though LineReader is non-blocking. Service ROM between
-  // replies so a continuous stream of requests cannot starve its deadlines.
+  // can perform I/O even though LineReader is non-blocking.
   String input;
 
  #if EXO_USB_PROTOCOL != EXO_USB_PROTOCOL_PROTOBUF_V2
   if (gCmdLines.poll(CMD_SERIAL, input)) {
     debugPrint("Received: " + input);
     parseMessage(exo, gc, bno055, input);
-    exo.serviceRomCalibration();
   }
  #endif
 
@@ -236,12 +260,10 @@ void loop() {
   pollProtobufUsbV2(exo, gc, bno055);
 #elif EXO_USB_PROTOCOL == EXO_USB_PROTOCOL_PROTOBUF_V1
   pollProtobufUsb(exo, gc);
-  exo.serviceRomCalibration();
 #else
   if (gTelemLines.poll(TELEM_SERIAL, input)) {
     debugPrint("Received: " + input);
     parseMessage(exo, gc, bno055, input);
-    exo.serviceRomCalibration();
   }
 #endif
 #endif
@@ -250,10 +272,19 @@ void loop() {
 #if defined(BT_SKIP)
   // then we skip polling BT lines
 #else
-  if (gBtLines.poll(COMMAND_SERIAL, input)) {
-    debugPrint("Received: " + input);
+  const bool btLineReady = gBtLines.poll(COMMAND_SERIAL, input, true);
+#if DEBUG_BT_SERIAL3_RECEIVED_BYTES
+  if (gBtLines.hasLastBytes()) {
+    // Show the actual byte content, not just a generic RX marker. This
+    // distinguishes a correctly framed ASCII command from UART corruption.
+    oledShowBluetoothActivity(gBtLines.lastBytes);
+  }
+#endif
+  if (btLineReady) {
+    // Dispatch first so remote heartbeat acknowledgements are written to
+    // Serial3 before OLED I2C work or optional USB diagnostics.
     parseMessage(exo, gc, bno055, input, true);
-    exo.serviceRomCalibration();
+    debugPrint("Received: " + input);
   }
 #endif
 
@@ -261,13 +292,14 @@ void loop() {
 
   // Update the exo state, including checking for button pressed, mode switching, and internal routines
   exo.update();
+  remoteMenuTick(exo);
 
   // Check for any updates needed with the gesture controller
-  if (!exo.isRomCalibrating() && !exo.isAssistBusy()) {
+  if (!exo.isAssistBusy()) {
     EXO_PROFILE(PERIPHERAL);
     EXO_PROFILE(PERIPHERAL);
     gc.update();
-    oledTick();
   }
+  oledTick();
 
 }

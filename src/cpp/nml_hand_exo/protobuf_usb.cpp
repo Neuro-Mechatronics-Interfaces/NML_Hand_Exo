@@ -136,6 +136,7 @@ static void executeRequest(NMLHandExo& exo, GestureController& gc, const exo_usb
   // Reject conflicting fields before any resolution or motor traffic.
   if (request.has_joint_model != model || request.has_finger_angles != fingers ||
       request.has_gesture != (gesture || gestureAngle) ||
+      (!telemetry && request.has_telemetry_fields) ||
       (!batch && !currentLimits && request.values_count)) return;
   if (model) {
     if (!request.has_joint_model || request.has_value || request.motor_ids_count != 1) return;
@@ -149,6 +150,9 @@ static void executeRequest(NMLHandExo& exo, GestureController& gc, const exo_usb
     if ((gesture || gestureAngle) && !request.gesture.name[0]) return;
   } else if (telemetry || stop) {
     if (request.has_value || (telemetry && request.motor_ids_count == 0)) return;
+    if (telemetry && request.telemetry_fields != 0 &&
+        request.telemetry_fields != FAST_TELEM_FIELDS_CORE &&
+        request.telemetry_fields != (FAST_TELEM_FIELDS_CORE | FAST_TELEM_FIELDS_EXTENDED)) return;
   } else if (request.motor_ids_count != 1 || !request.has_value || !isfinite(request.value)) return;
   uint8_t ids[18];
   for (uint8_t i = 0; i < request.motor_ids_count; ++i) {
@@ -256,16 +260,30 @@ static void executeRequest(NMLHandExo& exo, GestureController& gc, const exo_usb
       EXO_PROFILE(NX_PACK);
       FastTelemetryRecord records[18];
       uint8_t method = 0;
-      uint8_t count = exo.getFastTelemetryRecords(ids, request.motor_ids_count, records, method, 10);
-      // NX v3 header (13 bytes); records already have the packed wire layout.
+      const uint32_t fields = request.has_telemetry_fields
+          ? request.telemetry_fields : FAST_TELEM_FIELDS_DEFAULT;
+      uint8_t count = exo.getFastTelemetryRecords(
+          ids, request.motor_ids_count, records, method, 10, fields);
+      const bool extended = (fields & FAST_TELEM_FIELDS_EXTENDED) != 0;
+      // Core polls retain the 61-byte NX v3 wire record. Extended polls use
+      // the 79-byte NX v4 record with the appended raw table block.
       response.which_payload = exo_usb_Response_nx_frame_tag;
       uint8_t* out = response.payload.nx_frame.bytes;
-      const uint16_t length = count * sizeof(FastTelemetryRecord);
-      out[0] = 'N'; out[1] = 'X'; out[2] = 3; out[3] = method; out[4] = count;
+      const uint16_t recordSize = extended ? FAST_TELEM_EXTENDED_RECORD_SIZE
+                                           : FAST_TELEM_CORE_RECORD_SIZE;
+      const uint16_t length = count * recordSize;
+      out[0] = 'N'; out[1] = 'X'; out[2] = extended ? 4 : 3;
+      out[3] = method; out[4] = count;
       out[5] = length; out[6] = length >> 8;
       uint32_t now = millis();
       for (uint8_t i = 0; i < 4; ++i) out[7+i] = now >> (8*i);
-      memcpy(out + 13, records, length);
+      if (extended) {
+        memcpy(out + 13, records, length);
+      } else {
+        for (uint8_t i = 0; i < count; ++i) {
+          memcpy(out + 13 + i * recordSize, &records[i], recordSize);
+        }
+      }
       uint16_t sum = 0;
       for (uint16_t i = 0; i < 11; ++i) sum += out[i];
       for (uint16_t i = 13; i < 13 + length; ++i) sum += out[i];
@@ -306,7 +324,6 @@ void pollProtobufUsb(NMLHandExo& exo, GestureController& gc) {
     if (!pb_decode(&input, exo_usb_Request_fields, &request)) return;
     exo_usb_Response response = exo_usb_Response_init_zero;
     executeRequest(exo, gc, request, response);
-    exo.serviceRomCalibration();
     uint8_t output[exo_pb::MAX_RESPONSE + 7]; // bounded 18-joint status or NX response
     pb_ostream_t stream = pb_ostream_from_buffer(output + 7, sizeof(output) - 7);
     if (!pb_encode(&stream, exo_usb_Response_fields, &response)) return;
@@ -404,7 +421,6 @@ void pollProtobufUsbV2(NMLHandExo& exo, GestureController& gc, Adafruit_BNO055& 
     if (!pb_decode(&input, exo_usb_Request_fields, &request)) return;
     exo_usb_Response response = exo_usb_Response_init_zero;
     executeRequestV2(exo, gc, imu, request, response);
-    exo.serviceRomCalibration();
     sendProtobufV2Response(response);
     return;
   }

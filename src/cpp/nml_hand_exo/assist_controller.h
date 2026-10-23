@@ -171,11 +171,16 @@ struct AssistJoint {
   // On release, preserve a small fraction of the achieved lead instead of
   // driving the stale emitted goal back through the captured pose.
   static constexpr float kAssistReleaseLeadScale = .25f;
-  // 5--10 mN m is the intended activation range for a quiet joint. Store the
-  // threshold in mA because the controller and noise deadzone are electrical
-  // quantities; 0.002 N m is about 1.74 mA at the nominal torque constant.
-  float threshold = .002f/kTorqueConstant, gain = 100*kTorqueConstant, currentCap = 300;
-  float observerTau = .20f, inertia = 0, viscous = 0, coulomb = 0;
+  // Store the configured threshold in mA because the controller and noise
+  // deadzone are electrical quantities; 0.0025 N m is about 2.17 mA at the
+  // nominal torque constant. The effort signal is detrended first, then
+  // passed through a One-Euro filter before it reaches the intent gate.
+  static constexpr float kEffortFilterMinCutoffHz = 12.0f;
+  static constexpr float kEffortFilterDerivativeCutoffHz = 12.0f;
+  static constexpr float kEffortFilterBeta = .02f;
+  static constexpr float kMinimumDeadzoneMa = 1.0f;
+  float threshold = .0025f/kTorqueConstant, gain = 100*kTorqueConstant, currentCap = 300;
+  float inertia = 0, viscous = 0, coulomb = 0;
   // This observer runs for telemetry even when Torque Assist is off.  Its
   // bias is learned only during quiet, powered operation; disabled motors
   // ignore the present-current register and contribute motion-inferred torque
@@ -183,6 +188,8 @@ struct AssistJoint {
   static constexpr float kTelemetryBiasTau = 5.0f;
   static constexpr uint32_t kTelemetryFreshMs = 2000;
   float telemetryBias = 0, telemetryEffort = 0, telemetryPreviousVelocity = 0;
+  float telemetryFilterDerivative = 0, telemetryFilterInput = 0;
+  bool telemetryFilterValid = false;
   bool telemetryValid = false;
   uint32_t telemetryLastSample = 0;
   float intentCap = .25f/kTorqueConstant;
@@ -198,6 +205,8 @@ struct AssistJoint {
   bool configured = false, selected = false, calibrated = false, moving = false;
   bool rearmBlocked = false;
   float bias = 0, m2 = 0, noise = 0, biasAngle = 0, biasError = 0;
+  float effortFilterDerivative = 0, effortFilterInput = 0;
+  bool effortFilterValid = false;
   float goal = 0, secondaryGoal = 0, intentVelocity = 0, lead = 0, capture = 0;
   float releaseLead = 0;
   bool goalReanchorPending = false;
@@ -217,6 +226,7 @@ struct AssistJoint {
   void begin(float position, uint32_t now) {
     selected = true; calibrated = moving = measuredValid = rearmBlocked = false;
     bias = m2 = noise = biasError = effort = deflection = estimate = 0;
+    effortFilterDerivative = effortFilterInput = 0; effortFilterValid = false;
     intentVelocity = lead = intentTimer = releaseTimer = stallTimer = releaseLead = 0;
     goalReanchorPending = false; direction = 0;
     targetVelocityDegS = 0;
@@ -224,7 +234,34 @@ struct AssistJoint {
     samples = steps = 0; goal = secondaryGoal = capture = angle = biasAngle = position;
     phaseStart = lastSample = now;
   }
-  float deadzone() const { return fmaxf(threshold, fmaxf(5, 3*noise)); }
+  float deadzone() const {
+    return fmaxf(threshold, fmaxf(kMinimumDeadzoneMa, 3*noise));
+  }
+
+  static float oneEuroAlpha(float cutoffHz, float dt) {
+    const float cutoff = fmaxf(.001f, cutoffHz);
+    const float tau = 1.0f/(2.0f*3.14159265359f*cutoff);
+    return dt/(tau+dt);
+  }
+
+  static float oneEuroFilter(float input, float dt, float& filtered,
+                             float& derivative, float& previousInput,
+                             bool& valid) {
+    if (!valid || dt <= 0) {
+      filtered = previousInput = input;
+      derivative = 0;
+      valid = true;
+      return filtered;
+    }
+    const float rawDerivative = (input-previousInput)/dt;
+    const float derivativeAlpha = oneEuroAlpha(kEffortFilterDerivativeCutoffHz, dt);
+    derivative += derivativeAlpha*(rawDerivative-derivative);
+    const float cutoff = kEffortFilterMinCutoffHz +
+                         kEffortFilterBeta*fabsf(derivative);
+    filtered += oneEuroAlpha(cutoff, dt)*(input-filtered);
+    previousInput = input;
+    return filtered;
+  }
   void releaseAt(float q) {
     moving = false; rearmBlocked = true; capture = q;
     intentVelocity = intentTimer = releaseTimer = stallTimer = 0;
@@ -239,10 +276,16 @@ struct AssistJoint {
   void updateIntent(float q, float velocity, float dt) {
     const float intent = bound(effort, -intentCap, intentCap);
     const float magnitude = fabsf(intent), thresholdMa = deadzone();
-    const float requestedVelocity = gain*intent;
+    // The deadzone is an activation gate and a true zero-assist region. Once
+    // active, only effort above the effective (noise-aware) deadzone drives
+    // the requested velocity, so assistance ramps continuously from zero.
+    const float suprathreshold = fmaxf(0, magnitude-thresholdMa);
+    const float effectiveIntent = sign(intent)*suprathreshold;
+    const float requestedVelocity = gain*effectiveIntent;
     const int8_t requestedDirection = sign(requestedVelocity);
+    const bool aboveThreshold = magnitude > thresholdMa;
     if (rearmBlocked) {
-      const bool oppositeIntent = magnitude >= thresholdMa && requestedDirection &&
+      const bool oppositeIntent = aboveThreshold && requestedDirection &&
                                   direction && requestedDirection != direction;
       if (!oppositeIntent) {
         releaseTimer = magnitude <= thresholdMa*.5f ? releaseTimer+dt : 0;
@@ -265,7 +308,7 @@ struct AssistJoint {
       direction = requestedDirection;
       goalReanchorPending = true;
     }
-    if (magnitude >= thresholdMa) { intentTimer += dt; releaseTimer = 0; }
+    if (aboveThreshold) { intentTimer += dt; releaseTimer = 0; }
     else { intentTimer = 0; releaseTimer = moving ? releaseTimer+dt : 0; }
     if (!moving && requestedDirection && releaseLead != 0) {
       // A new intent supersedes the old release anchor.  Re-anchor from the
@@ -313,6 +356,8 @@ struct AssistJoint {
   }
   void resetTelemetryObserver() {
     telemetryBias = telemetryEffort = telemetryPreviousVelocity = 0;
+    telemetryFilterDerivative = telemetryFilterInput = 0;
+    telemetryFilterValid = false;
     telemetryValid = false; telemetryLastSample = 0;
   }
   bool observeTelemetry(float q, float velocity, float current,
@@ -323,6 +368,8 @@ struct AssistJoint {
         now-telemetryLastSample > kTelemetryFreshMs) {
       telemetryPreviousVelocity = velocity; telemetryLastSample = now;
       telemetryEffort = 0; telemetryValid = true;
+      telemetryFilterDerivative = telemetryFilterInput = 0;
+      telemetryFilterValid = false;
       return true;
     }
     const float dt = (now-telemetryLastSample)*.001f;
@@ -339,8 +386,10 @@ struct AssistJoint {
       const float alpha = dt/(kTelemetryBiasTau+dt);
       telemetryBias += alpha*(actuatorCurrent-modelMa-telemetryBias);
     }
-    const float alpha = dt/(fmaxf(0, observerTau)+dt);
-    telemetryEffort += alpha*(raw+telemetryBias-telemetryEffort);
+    telemetryEffort = oneEuroFilter(raw+telemetryBias, dt, telemetryEffort,
+                                    telemetryFilterDerivative,
+                                    telemetryFilterInput,
+                                    telemetryFilterValid);
     telemetryPreviousVelocity = velocity; telemetryLastSample = now;
     return isfinite(telemetryEffort);
   }
@@ -378,6 +427,8 @@ struct AssistJoint {
         // holding-current bias in the Monitor signal.
         telemetryBias = bias;
         telemetryEffort = 0;
+        effortFilterDerivative = effortFilterInput = 0;
+        effortFilterValid = false;
         calibrated = true;
       }
       return ASSIST_REASON_NONE;
@@ -387,7 +438,9 @@ struct AssistJoint {
     // motor/load dynamics; never consume predicted telemetry as effort.
     const float acceleration = hadMeasurement ? (velocity-previousVelocity)/dt : 0;
     const float raw = (inertia*acceleration+viscous*velocity+coulomb*sign(velocity))/kTorqueConstant-current;
-    estimate += dt/(fmaxf(0, observerTau)+dt)*((raw+bias)-estimate);
+    estimate = oneEuroFilter(raw+bias, dt, estimate,
+                             effortFilterDerivative, effortFilterInput,
+                             effortFilterValid);
     effort = estimate;
     deflection = q-goal-biasError;
     if (!active) return ASSIST_REASON_NONE;

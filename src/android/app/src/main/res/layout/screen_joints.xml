@@ -1,0 +1,139 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="16dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Joint pose"
+            android:textColor="@color/ink"
+            android:textSize="20sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:text="Set a staged pose, then transmit it as signed gesture values: −100 extend · 0 rest · +100 flex."
+            android:textColor="@color/muted_ink"
+            android:textSize="13sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_remote_panel"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView android:layout_width="78dp" android:layout_height="wrap_content" android:text="WRIST" android:textColor="@color/ink" android:textStyle="bold" />
+                <SeekBar android:id="@+id/joint_wrist" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:max="200" android:progress="100" />
+                <TextView android:id="@+id/joint_wrist_value" android:layout_width="54dp" android:layout_height="wrap_content" android:gravity="end" android:text="0" android:textColor="@color/accent" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView android:layout_width="78dp" android:layout_height="wrap_content" android:text="THUMB" android:textColor="@color/ink" android:textStyle="bold" />
+                <SeekBar android:id="@+id/joint_thumb" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:max="200" android:progress="100" />
+                <TextView android:id="@+id/joint_thumb_value" android:layout_width="54dp" android:layout_height="wrap_content" android:gravity="end" android:text="0" android:textColor="@color/accent" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView android:layout_width="78dp" android:layout_height="wrap_content" android:text="INDEX" android:textColor="@color/ink" android:textStyle="bold" />
+                <SeekBar android:id="@+id/joint_index" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:max="200" android:progress="100" />
+                <TextView android:id="@+id/joint_index_value" android:layout_width="54dp" android:layout_height="wrap_content" android:gravity="end" android:text="0" android:textColor="@color/accent" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView android:layout_width="78dp" android:layout_height="wrap_content" android:text="MIDDLE" android:textColor="@color/ink" android:textStyle="bold" />
+                <SeekBar android:id="@+id/joint_middle" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:max="200" android:progress="100" />
+                <TextView android:id="@+id/joint_middle_value" android:layout_width="54dp" android:layout_height="wrap_content" android:gravity="end" android:text="0" android:textColor="@color/accent" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView android:layout_width="78dp" android:layout_height="wrap_content" android:text="RING" android:textColor="@color/ink" android:textStyle="bold" />
+                <SeekBar android:id="@+id/joint_ring" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:max="200" android:progress="100" />
+                <TextView android:id="@+id/joint_ring_value" android:layout_width="54dp" android:layout_height="wrap_content" android:gravity="end" android:text="0" android:textColor="@color/accent" android:textStyle="bold" />
+            </LinearLayout>
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+                <TextView android:layout_width="78dp" android:layout_height="wrap_content" android:text="PINKY" android:textColor="@color/ink" android:textStyle="bold" />
+                <SeekBar android:id="@+id/joint_pinky" android:layout_width="0dp" android:layout_height="40dp" android:layout_weight="1" android:max="200" android:progress="100" />
+                <TextView android:id="@+id/joint_pinky_value" android:layout_width="54dp" android:layout_height="wrap_content" android:gravity="end" android:text="0" android:textColor="@color/accent" android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/joint_command_preview"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:background="@drawable/bg_terminal_output"
+            android:fontFamily="monospace"
+            android:padding="10dp"
+            android:text="set_joint_angles:0:0:0:0:0:0"
+            android:textColor="#FFE9F0ED"
+            android:textIsSelectable="true"
+            android:textSize="12sp" />
+
+        <TextView
+            android:id="@+id/joint_last_message"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/bg_terminal_output"
+            android:fontFamily="monospace"
+            android:padding="9dp"
+            android:text="No pose command yet"
+            android:textColor="@color/ink"
+            android:textSize="11sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="10dp"
+            android:gravity="end"
+            android:orientation="horizontal">
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/joint_reset"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:text="Center sliders"
+                android:textAllCaps="false" />
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/joint_send"
+                android:layout_width="wrap_content"
+                android:layout_height="48dp"
+                android:layout_marginStart="8dp"
+                android:text="Send pose"
+                android:textAllCaps="false" />
+        </LinearLayout>
+    </LinearLayout>
+</ScrollView>

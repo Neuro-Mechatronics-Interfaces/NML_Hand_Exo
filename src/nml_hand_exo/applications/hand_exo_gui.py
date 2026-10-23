@@ -45,7 +45,6 @@ from nml_hand_exo.applications.styles import DARK_STYLE
 from nml_hand_exo.applications._hand_state import motor_display_sample
 from nml_hand_exo.applications._telemetry_plot import finite_curve_data
 from nml_hand_exo.applications._device_terminal import DeviceTerminal, terminal_icon
-from nml_hand_exo.calibration.rom import build_auto_rom_queue
 from nml_hand_exo.interface import HandExo, SerialComm, DualSerialComm, AutoSerialComm
 from nml_hand_exo.interface._firmware_help import firmware_command_may_be_silent
 from nml_hand_exo.interface._gesture_protocol import (
@@ -1481,7 +1480,7 @@ class SerialWorker(QThread):
                 except queue.Empty:
                     break
                 if item[0] == "stop" or (item[0] in {"command", "send"} and
-                        item[1].split(":", 1)[0] in {"stop", "disable", "cancel_rom"}):
+                        item[1].split(":", 1)[0] in {"stop", "disable"}):
                     retained.append(item)
             for item in retained:
                 self._urgent_q.put(item)
@@ -1950,7 +1949,6 @@ class SerialWorker(QThread):
             else:
                 self._handle_assist(*assist_request)
                 continue
-            self._drain_async_events()
             try:
                 item = self._urgent_q.get_nowait()
             except queue.Empty:
@@ -1999,18 +1997,6 @@ class SerialWorker(QThread):
                 finally:
                     with self._state_lock:
                         self._poll_pending = False
-
-    def _drain_async_events(self):
-        if self._exo is None:
-            return
-        try:
-            def drain(raw):
-                callback = getattr(raw, "drain_async_events", None)
-                return callback() if callable(callback) else []
-            for line in self._with_raw_exo(drain):
-                self.line_received.emit(line)
-        except Exception as exc:
-            self._log_poll_error(f"[events] {exc}")
 
     def _handle_direct_actions(self):
         with self._state_lock:
@@ -2675,7 +2661,6 @@ class HandExoGUI(QWidget):
         self._serial_worker = SerialWorker(self)
         self._serial_worker.completed.connect(self._on_device_poll_completed)
         self._serial_worker.line_received.connect(self._log)
-        self._serial_worker.line_received.connect(self._on_rom_serial_line)
         self._serial_worker.pose_completed.connect(self._on_udp_pose_ack_ready)
         self._serial_worker.direct_failed.connect(self._on_emg_direct_failed)
         self._serial_worker.shadow_failed.connect(self._on_emg_shadow_failed)
@@ -2851,8 +2836,6 @@ class HandExoGUI(QWidget):
     def _assist_busy_changed(self, busy):
         for index in (0, 1, 3, 4):
             self.main_tabs.setTabEnabled(index, not busy)
-        if hasattr(self, "_rom_start_btn"):
-            self._rom_start_btn.setEnabled(not busy and self.exo_connected)
 
     def _on_assist_operation_completed(self, operation, _status, _error):
         """Restart Monitor with fresh samples after an ID-scoped recovery."""
@@ -2906,10 +2889,6 @@ class HandExoGUI(QWidget):
         ctrl_row.addStretch()
         ctrl_row.addWidget(self._telem_status_lbl)
         layout.addLayout(ctrl_row)
-
-        # Impedance ROM calibration controls (firmware >= 0.8.0). Runs the sweep
-        # and shows discovered endstops right next to the live torque plot below.
-        layout.addWidget(self._build_rom_cal_controls())
 
         self._telem_table = QTableWidget(0, 9)
         self._telem_table.setHorizontalHeaderLabels(
@@ -5699,270 +5678,6 @@ class HandExoGUI(QWidget):
                 item.setTextAlignment(Qt.AlignCenter)
                 self._telem_table.setItem(row, col, item)
 
-    def _build_rom_cal_controls(self) -> QWidget:
-        """Impedance ROM calibration controls for the Telemetry tab.
-
-        Queues explicit-ID `calibrate_rom` sweeps and shows the endstops
-        it discovers, right beside the live torque plot so torque can be watched
-        climbing into each endstop. Report-only until Apply is pressed.
-        """
-        box = QGroupBox("Impedance ROM calibration (firmware ≥ 0.8.0)")
-        outer = QVBoxLayout(box)
-        outer.setSpacing(6)
-
-        warn = QLabel(
-            "Drives current into the selected joints to find their endstops. "
-            "Keep an emergency stop within reach. Nothing changes stored limits "
-            "until you press Apply. Updated firmware v0.9.1 uses 40-160 mA peaks / 40 ms, "
-            "learns a local pulse response, and leaves return-home to the operator."
-        )
-        warn.setWordWrap(True)
-        warn.setStyleSheet("color: #f39c12; font-size: 10px;")
-        outer.addWidget(warn)
-
-        row = QHBoxLayout()
-        row.addWidget(QLabel("Gesture:"))
-        self._rom_gesture_combo = QComboBox()
-        self._rom_gesture_combo.addItem("all")
-        for g in UDP_GESTURE_JOINTS:
-            self._rom_gesture_combo.addItem(g)
-        row.addWidget(self._rom_gesture_combo)
-
-        row.addWidget(QLabel("Direction:"))
-        self._rom_dir_combo = QComboBox()
-        self._rom_dir_combo.addItems(["both", "flex", "extend"])
-        row.addWidget(self._rom_dir_combo)
-
-        self._rom_start_btn = QPushButton("Start ROM sweep")
-        self._rom_start_btn.clicked.connect(self._start_rom_calibration)
-        row.addWidget(self._rom_start_btn)
-
-        self._rom_cancel_btn = QPushButton("Cancel")
-        self._rom_cancel_btn.clicked.connect(self._cancel_rom_calibration)
-        self._rom_cancel_btn.setEnabled(False)
-        row.addWidget(self._rom_cancel_btn)
-
-        self._rom_apply_btn = QPushButton("Apply discovered limits")
-        self._rom_apply_btn.clicked.connect(self._apply_rom_limits)
-        self._rom_apply_btn.setEnabled(False)
-        row.addWidget(self._rom_apply_btn)
-        row.addStretch()
-        outer.addLayout(row)
-
-        self._rom_status_lbl = QLabel("Idle.")
-        self._rom_status_lbl.setStyleSheet("color: #888888; font-size: 10px;")
-        outer.addWidget(self._rom_status_lbl)
-
-        # Per-run state.
-        self._rom_running = False
-        self._rom_current = None      # (gesture, direction, DXL ID) in flight
-        self._rom_queue = []          # remaining explicit-ID commands
-        self._rom_target_ids = []
-        self._rom_expected = 0        # ROM_CAL_RESULT lines expected for current cmd
-        self._rom_seen = 0            # lines seen for current cmd
-        self._rom_results = []        # list of parsed result dicts (all runs)
-        self._rom_result_timer = QTimer(self)
-        self._rom_result_timer.setSingleShot(True)
-        self._rom_result_timer.timeout.connect(self._rom_result_timeout)
-        return box
-
-    def _start_rom_calibration(self):
-        if not self.exo_connected:
-            self._rom_status_lbl.setText("Not connected.")
-            return
-        version = parse_firmware_version(str(self._firmware_version_text))
-        if version < (0, 8, 0):
-            QMessageBox.warning(
-                self, "Firmware too old",
-                "ROM calibration needs firmware ≥ 0.8.0; this device reports "
-                f"{self._firmware_version_text}. Reflash src/cpp/nml_hand_exo.",
-            )
-            return
-        if self._rom_running:
-            return
-        gesture = self._rom_gesture_combo.currentText()
-        direction = self._rom_dir_combo.currentText()
-        gestures = list(UDP_GESTURE_JOINTS) if gesture == "all" else [gesture]
-        directions = ["flex", "extend"] if direction == "both" else [direction]
-        self._rom_queue = build_auto_rom_queue(
-            gestures, directions,
-            [(mid, widget.get("cmd_name", widget["name"]))
-             for mid, widget in zip(self._motor_dxl_id, self.motor_widgets)],
-            self.mode_combo.currentText(),
-        )
-        if not self._rom_queue:
-            self._rom_status_lbl.setText("No matching motors in the selected side.")
-            return
-        self._rom_target_ids = sorted({entry[2] for entry in self._rom_queue})
-        self._rom_results = []
-        self._rom_running = True
-        self._rom_start_btn.setEnabled(False)
-        self._rom_cancel_btn.setEnabled(True)
-        self._rom_apply_btn.setEnabled(False)
-        # Reset the torque plot history so the sweep starts on a clean trace.
-        self._rebuild_torque_plot()
-        # The firmware sweep requires global CURRENT mode, which drops torque.
-        self._serial_worker.enqueue("set_control_mode:all:current", timeout=2.0)
-        self._rom_status_lbl.setText("Set CURRENT mode; starting sweep…")
-        self._rom_send_next()
-
-    def _rom_send_next(self):
-        """Send the next explicit motor/direction, or finish the run."""
-        if not self._rom_queue:
-            self._rom_finish_run()
-            return
-        gesture, direction, motor_id = self._rom_queue.pop(0)
-        self._rom_current = (gesture, direction, motor_id)
-        self._rom_expected = 1
-        self._rom_seen = 0
-        self._rom_status_lbl.setText(
-            f"Sweeping {gesture} {direction}, ID {motor_id}…  ({len(self._rom_queue)} more queued)"
-        )
-        # Exactly one result is expected, independent of the other physical hand.
-        self._serial_worker.enqueue(
-            f"calibrate_rom:{motor_id}:{direction}", timeout=3.0
-        )
-        # Covers the firmware's 45 s sweep + optional 4 s return + command transit.
-        self._rom_result_timer.start(55_000)
-
-    def _on_rom_serial_line(self, line: str):
-        """Handle ROM-related firmware lines seen on the serial worker signal.
-
-        Wired from the existing line_received signal. Non-ROM lines are ignored
-        here (they are still logged by _log as before).
-        """
-        if not getattr(self, "_rom_running", False):
-            return
-        s = line.strip()
-        if s.startswith(("ERROR: calibrate_rom", "[cmd] calibrate_rom:",
-                         "[cmd] set_control_mode:all:current")):
-            self._log(f"[rom] stopping after command failure: {s}")
-            self._cancel_rom_calibration()
-            self._rom_status_lbl.setText(f"Stopped: {s}")
-            return
-        if s.startswith("ROM_CAL_RESULT:"):
-            result = HandExo._parse_rom_result(s)
-            if not self._rom_current:
-                return
-            gesture, direction, motor_id = self._rom_current
-            if result.get("id") != motor_id or result.get("dir") != direction:
-                return  # stale result, inactive side, or another consumer's sweep
-            result["gesture"] = gesture
-            self._rom_results.append(result)
-            travel = result.get("net_travel_deg")
-            if travel is None and result.get("angle") is not None and result.get("home") is not None:
-                travel = result["angle"] - result["home"]
-            if travel is not None:
-                self._log(
-                    f"[rom] ID {motor_id} {direction}: {travel:+.2f} motor-encoder degrees "
-                    f"net travel, {result.get('pulses', '?')} completed pulses, "
-                    f"{result.get('response_samples', '?')} moving samples; "
-                    f"{result.get('reason', result.get('status'))}."
-                )
-            if result.get("status") in ("aborted", "timeout"):
-                self._cancel_rom_calibration()
-                self._rom_status_lbl.setText(
-                    f"Stopped: ID {motor_id} reported {result['status']} "
-                    f"({result.get('reason', 'reason unavailable on this firmware')})."
-                )
-                return
-            if result.get("status") == "limit":
-                self._log(
-                    f"[rom] ID {motor_id} {direction}: {result.get('reason', 'stored limit')}; "
-                    f"angle={result.get('angle')}°, limits="
-                    f"[{result.get('limit_min')}, {result.get('limit_max')}]°. "
-                    "No new endstop; check the calibration profile for this joint."
-                )
-            elif result.get("status") == "ceiling":
-                detail = ("repeated low-response pulses at the ceiling; no endstop established"
-                          if result.get("reason") == "response_saturated" else
-                          "not enough moving evidence for an endstop")
-                self._log(
-                    f"[rom] ID {motor_id} {direction}: reached the "
-                    f"{result.get('current_mA')} mA pulse ceiling: {detail}. "
-                    "Limits were not changed."
-                )
-            self._mark_rom_endstop(result)
-            self._rom_seen += 1
-            if self._rom_expected and self._rom_seen >= self._rom_expected:
-                self._rom_result_timer.stop()
-                self._rom_send_next()
-
-    def _rom_result_timeout(self):
-        """Abort on a lost result instead of starting another unconfirmed sweep."""
-        if not self._rom_running:
-            return
-        self._log(f"[rom] timed out waiting for results of {self._rom_current}")
-        self._cancel_rom_calibration()
-        self._rom_status_lbl.setText("Stopped: timed out waiting for a motor result.")
-
-    def _rom_finish_run(self):
-        self._rom_running = False
-        self._rom_current = None
-        self._rom_result_timer.stop()
-        self._rom_start_btn.setEnabled(True)
-        self._rom_cancel_btn.setEnabled(False)
-        ok = [r for r in self._rom_results
-              if r.get("status") == "ok" and r.get("endstop") is not None]
-        self._rom_apply_btn.setEnabled(bool(ok))
-        self._rom_status_lbl.setText(
-            f"Done. {len(ok)} endstop(s) found across "
-            f"{len(self._rom_results)} motor sweep(s). "
-            + ("Press Apply to write limits." if ok else "")
-        )
-        # Ensure every ID belonging to this campaign is disabled on completion.
-        for motor_id in self._rom_target_ids:
-            self._serial_worker.enqueue_send(f"disable:{motor_id}")
-
-    def _cancel_rom_calibration(self):
-        if not self._rom_running:
-            return
-        self._rom_queue = []
-        self._serial_worker.enqueue("cancel_rom", timeout=2.0)
-        self._rom_finish_run()
-        self._rom_status_lbl.setText("Cancelled.")
-
-    def _mark_rom_endstop(self, result: dict):
-        """Draw a marker on the torque plot at a discovered endstop."""
-        if self._torque_plot is None or result.get("status") != "ok":
-            return
-        if result.get("endstop") is None or self._torque_plot_t0 is None:
-            return
-        t = time.monotonic() - self._torque_plot_t0
-        try:
-            line = _pg.InfiniteLine(
-                pos=t, angle=90,
-                pen=_pg.mkPen("#e74c3c", width=1, style=Qt.DashLine),
-                label=f"{result.get('gesture','')} {result.get('dir','')} "
-                      f"{result['endstop']:.1f}°",
-                labelOpts={"position": 0.9, "color": "#e74c3c", "fontsize": 8},
-            )
-            self._torque_plot.addItem(line)
-        except Exception:
-            pass
-
-    def _apply_rom_limits(self):
-        """Write discovered flex/extend endstops into each joint's limits."""
-        by_joint = {}
-        for r in self._rom_results:
-            if r.get("status") == "ok" and r.get("endstop") is not None \
-                    and r.get("id") is not None:
-                by_joint.setdefault(int(r["id"]), {})[r["dir"]] = r["endstop"]
-        wrote = 0
-        for motor_id, ends in sorted(by_joint.items()):
-            if "flex" not in ends or "extend" not in ends:
-                continue
-            lo, hi = sorted((ends["flex"], ends["extend"]))
-            self._serial_worker.enqueue(
-                f"set_motor_limits:{motor_id}:{lo:.2f}:{hi:.2f}", timeout=2.0
-            )
-            wrote += 1
-        self._rom_status_lbl.setText(
-            f"Applied limits to {wrote} joint(s) (runtime only; save a profile "
-            "to persist)."
-        )
-        self._rom_apply_btn.setEnabled(False)
-
     def _rebuild_torque_plot(self):
         """Create one torque curve per motor after connect, clearing history."""
         if self._torque_plot is None:
@@ -6047,7 +5762,6 @@ class HandExoGUI(QWidget):
                 connect = _np.asarray(connections, dtype=bool) if _np is not None else connections
                 item.setData(x, y, connect=connect)
         # Keep the live time window advancing even when every curve is empty.
-        # Old ROM markers must not pin the view to a completed sweep's time.
         self._torque_plot.setXRange(max(0.0, cutoff), max(0.1, t), padding=0)
 
     def _poll_telemetry(self):
@@ -8043,7 +7757,7 @@ class HandExoGUI(QWidget):
         if any(getattr(self, flag, False) for flag in (
             "_emg_live", "_direct_command_active", "_emg_hold_active",
             "_home_sequence_active", "_teleop_streaming",
-            "_udp_binding_active_ids", "_rom_running",
+            "_udp_binding_active_ids",
         )) or bool(getattr(self, "_udp_stream_pending", {})) or (
             getattr(self, "_assist_panel", None) is not None and self._assist_panel.busy
         ):

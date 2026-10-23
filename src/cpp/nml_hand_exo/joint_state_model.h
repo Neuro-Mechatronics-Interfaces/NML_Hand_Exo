@@ -3,7 +3,6 @@
 
 #include <math.h>
 #include <stdint.h>
-#include "pulse_response_model.h"
 
 // Integration resolution is independent of the host polling/reporting rate.
 #ifndef EXO_MODEL_STEP_MS
@@ -34,8 +33,6 @@ struct JointStateModel {
   // Never used by the physical controller to certify arrival.
   static constexpr float POSITION_SETTLE_DEG = 0.1f;
   JointModelParams params;
-  // Only explicitly armed ROM uses these to choose current; advance() never actuates.
-  PulseResponseModel pulseResponses[2]; // flex / extend
   float angle = 0.0f;
   float velocity = 0.0f;         // encoder deg/s
   float current = 0.0f;          // signed mA

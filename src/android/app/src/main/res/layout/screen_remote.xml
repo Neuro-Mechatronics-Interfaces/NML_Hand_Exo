@@ -1,0 +1,462 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@color/app_background">
+
+    <ImageView
+        android:id="@+id/remote_controller_image"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:contentDescription="Nintendo-style remote controller"
+        android:scaleType="centerCrop"
+        android:src="@drawable/controller_reference"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <TextView
+        android:id="@+id/remote_input_status"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="12dp"
+        android:background="@drawable/bg_remote_status"
+        android:paddingStart="12dp"
+        android:paddingTop="7dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="7dp"
+        android:text="Preview only"
+        android:textColor="@color/ink"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_sync"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginStart="16dp"
+        android:layout_marginTop="6dp"
+        android:background="@drawable/bg_remote_status"
+        android:minHeight="0dp"
+        android:paddingStart="12dp"
+        android:paddingTop="5dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="5dp"
+        android:text="Resync OLED"
+        android:textColor="@color/ink"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toBottomOf="@id/remote_input_status" />
+
+    <TextView
+        android:id="@+id/remote_last_message"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        android:background="@drawable/bg_remote_status"
+        android:fontFamily="monospace"
+        android:paddingStart="12dp"
+        android:paddingTop="6dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="6dp"
+        android:text="No command yet"
+        android:textColor="@color/ink"
+        android:textIsSelectable="true"
+        android:textSize="11sp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent" />
+
+    <!-- Compact mirror of the 128x32 firmware OLED. It intentionally stays
+         inside the controller view so the operator can use both interfaces
+         without looking away from the remote. -->
+    <LinearLayout
+        android:id="@+id/remote_oled_inset"
+        android:layout_width="190dp"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="12dp"
+        android:layout_marginEnd="14dp"
+        android:background="@drawable/bg_oled_inset"
+        android:clickable="false"
+        android:elevation="5dp"
+        android:focusable="false"
+        android:orientation="vertical"
+        android:paddingStart="10dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="8dp"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintTop_toTopOf="parent">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/remote_oled_title"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:fontFamily="monospace"
+                android:text="REMOTE"
+                android:textColor="@color/oled_ink"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/remote_oled_connection"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="monospace"
+                android:text="BT OFF"
+                android:textColor="@color/status_disconnected"
+                android:textSize="9sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/remote_oled_previous"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:text=""
+            android:textColor="@color/oled_ink_muted"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/remote_oled_current"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:text="Menu closed"
+            android:textColor="@color/oled_ink"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/remote_oled_next"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:maxLines="1"
+            android:text="Start = open"
+            android:textColor="@color/oled_ink_muted"
+            android:textSize="10sp" />
+    </LinearLayout>
+
+    <!-- Transparent accessible hit targets over the pixel-mapped controller. -->
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_up"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="D-pad up"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toTopOf="@id/guide_h_center"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_dpad_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_dpad_left"
+        app:layout_constraintTop_toTopOf="@id/guide_h_dpad_top" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_left"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="D-pad left"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_dpad_side_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_dpad_left"
+        app:layout_constraintStart_toStartOf="@id/guide_v_dpad_outer_left"
+        app:layout_constraintTop_toTopOf="@id/guide_h_dpad_side_top" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_down"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="D-pad down"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_dpad_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_dpad_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_dpad_left"
+        app:layout_constraintTop_toBottomOf="@id/guide_h_down" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_right"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="D-pad right"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_dpad_side_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_dpad_outer_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_dpad_right"
+        app:layout_constraintTop_toTopOf="@id/guide_h_dpad_side_top" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_select"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="Select"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_select_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_start"
+        app:layout_constraintStart_toStartOf="@id/guide_v_select"
+        app:layout_constraintTop_toTopOf="@id/guide_h_select_top" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_start"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="Start"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_select_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_start_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_start"
+        app:layout_constraintTop_toTopOf="@id/guide_h_select_top" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_secondary"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="B, cancel or back"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_action_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_action_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_action_left"
+        app:layout_constraintTop_toTopOf="@id/guide_h_action_top" />
+
+    <com.google.android.material.button.MaterialButton
+        android:id="@+id/remote_primary"
+        style="@style/Widget.MaterialComponents.Button.UnelevatedButton"
+        android:layout_width="0dp"
+        android:layout_height="0dp"
+        android:background="@drawable/bg_remote_touch"
+        android:contentDescription="A, confirm or select"
+        android:minWidth="0dp"
+        android:minHeight="0dp"
+        android:text=""
+        app:rippleColor="@android:color/transparent"
+        app:layout_constraintBottom_toBottomOf="@id/guide_h_action_bottom"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_action_outer_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_action_right"
+        app:layout_constraintTop_toTopOf="@id/guide_h_action_top" />
+
+    <!-- Context labels float above the physical controls and are updated by
+         MainActivity as the OLED menu phase changes. -->
+    <TextView
+        android:id="@+id/remote_secondary_label"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_remote_action_label"
+        android:gravity="center"
+        android:maxLines="1"
+        android:text="Cancel"
+        android:textColor="@color/ink"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/guide_h_action_top"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_action_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_action_left" />
+
+    <TextView
+        android:id="@+id/remote_primary_label"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_remote_action_label"
+        android:gravity="center"
+        android:maxLines="1"
+        android:text="Confirm"
+        android:textColor="@color/ink"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        android:visibility="gone"
+        app:layout_constraintBottom_toTopOf="@id/guide_h_action_top"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_action_outer_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_action_right" />
+
+    <TextView
+        android:id="@+id/remote_start_label"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="4dp"
+        android:background="@drawable/bg_remote_action_label"
+        android:gravity="center"
+        android:maxLines="1"
+        android:text="Open Menu"
+        android:textColor="@color/ink"
+        android:textSize="11sp"
+        android:textStyle="bold"
+        app:layout_constraintBottom_toTopOf="@id/guide_h_select_top"
+        app:layout_constraintEnd_toStartOf="@id/guide_v_start_right"
+        app:layout_constraintStart_toStartOf="@id/guide_v_start" />
+
+    <!-- Percent guides keep the transparent targets aligned as the image scales. -->
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_dpad_outer_left"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.14" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_dpad_left"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.21" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_dpad_right"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.28" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_dpad_outer_right"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.34" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_select"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.40" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_start"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.49" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_start_right"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.59" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_action_left"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.63" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_action_right"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.74" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_v_action_outer_right"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        app:layout_constraintGuide_percent="0.85" />
+
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_dpad_top"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.30" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_center"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.49" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_dpad_side_top"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.44" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_dpad_side_bottom"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.64" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_down"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.62" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_dpad_bottom"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.80" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_select_top"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.64" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_select_bottom"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.74" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_action_top"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.60" />
+    <androidx.constraintlayout.widget.Guideline
+        android:id="@+id/guide_h_action_bottom"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        app:layout_constraintGuide_percent="0.82" />
+</androidx.constraintlayout.widget.ConstraintLayout>

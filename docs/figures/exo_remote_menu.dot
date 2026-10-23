@@ -1,0 +1,44 @@
+digraph exo_remote_menu {
+  rankdir=TB;
+  graph [bgcolor="transparent", pad="0.2"];
+  node [shape=box, style="rounded,filled", fillcolor="#142B49", color="#5CCFE6", fontcolor="#F4F8FC", fontname="Helvetica"];
+  edge [color="#AEEFFF", fontcolor="#C9D7E4", fontname="Helvetica", fontsize=10];
+
+  hidden [label="HIDDEN\nOLED follows normal exo state"];
+  nav [label="NAVIGATE\nD-pad changes selection\nPrimary confirms\nSecondary closes"];
+  focus [label="FOCUS / DEBUG\nChoose motor or clear focus\nFocused Assist stats refresh at 10 Hz\nMenu shows FOCUS + joint when set"];
+  confirm [label="CONFIRM\nConfirm executes\nCancel returns"];
+  feedback [label="FEEDBACK\nShow result briefly\nContinue / Back"];
+  expired [label="LEASE EXPIRED\n3 consecutive heartbeat misses\nOLED returns to normal state"];
+
+  hidden -> nav [label="remote:open\nstart lease"];
+  hidden -> nav [label="remote:sync\nreconnect recovery"];
+  nav -> hidden [label="remote:close\nstop lease"];
+  nav -> nav [label="remote:sync\nreset page"];
+  nav -> nav [label="remote:state\nread snapshot"];
+  nav -> hidden [label="remote:ready_curpos\nclose + prepare motors"];
+  nav -> nav [label="up/down/left/right"];
+  nav -> focus [label="primary on FOCUS"];
+  focus -> focus [label="up/down/left/right\ncycle focus options"];
+  focus -> nav [label="primary\nset/clear focus"];
+  focus -> nav [label="secondary\nleave debug page"];
+  focus -> nav [label="remote:sync\nreset page"];
+  focus -> focus [label="remote:state\nread snapshot"];
+  nav -> confirm [label="primary on action"];
+  nav -> hidden [label="secondary"];
+  confirm -> feedback [label="Confirm\nAssist OFF -> prepare baseline\nAssist READY -> active"];
+  confirm -> nav [label="Cancel\nor 10 s timeout"];
+  confirm -> hidden [label="remote:ready_curpos"];
+  confirm -> nav [label="remote:sync\nreset page"];
+  confirm -> confirm [label="remote:state\nread snapshot"];
+  feedback -> nav [label="timeout / button"];
+  feedback -> hidden [label="close action"];
+  feedback -> hidden [label="remote:ready_curpos"];
+  feedback -> nav [label="remote:sync\nreset page"];
+  feedback -> feedback [label="remote:state\nread snapshot"];
+  nav -> expired [label="3 consecutive misses"];
+  confirm -> expired [label="3 consecutive misses"];
+  feedback -> expired [label="3 consecutive misses"];
+  expired -> hidden [label="hide remote menu"];
+  expired -> nav [label="remote:sync\nreopen lease"];
+}

@@ -146,7 +146,7 @@ def test_missing_budget_readback_blocks_emg_current_instead_of_using_editor(setu
 @pytest.mark.parametrize("flag,value", [
     ("_emg_live", True), ("_direct_command_active", True),
     ("_emg_hold_active", True), ("_home_sequence_active", True),
-    ("_rom_running", True), ("_udp_binding_active_ids", {11}),
+    ("_udp_binding_active_ids", {11}),
     ("_udp_stream_pending", {11: "command"}),
 ])
 def test_active_control_blocks_both_limit_updates(setup_gui, flag, value):

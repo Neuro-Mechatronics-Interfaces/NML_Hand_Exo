@@ -23,13 +23,24 @@ int main(int argc, char**) {
     return 0;
   }
   auto j = joint();
-  assert(fabsf(j.threshold*AssistJoint::kTorqueConstant-.002f) < 1e-6f);
+  assert(fabsf(j.threshold*AssistJoint::kTorqueConstant-.0025f) < 1e-6f);
   assert(j.currentCap == 300);
   assert(j.positionP == AssistJoint::kAssistPositionP);
   assert(j.positionI == 0 && j.positionD == AssistJoint::kAssistPositionD);
   assert(j.targetSlewDegS == AssistJoint::kAssistTargetSlewDegS);
   assert(j.leadMax == AssistJoint::kAssistLeadMaxDeg);
   assert(j.detectDelay == AssistJoint::kAssistIntentDetectDelayS);
+  float filtered = 0, derivative = 0, previous = 0; bool filterValid = false;
+  assert(AssistJoint::oneEuroFilter(100, .01f, filtered, derivative, previous,
+                                    filterValid) == 100);
+  const float filteredStep = AssistJoint::oneEuroFilter(0, .01f, filtered,
+                                                        derivative, previous,
+                                                        filterValid);
+  assert(filteredStep > 0 && filteredStep < 100);
+  // Effort at the effective deadzone is sustained but produces no assist.
+  j.effort = j.deadzone();
+  for (int k = 0; k < 3; ++k) j.updateIntent(100, 0, .01f);
+  assert(!j.moving && j.intentVelocity == 0);
   j.effort = .2f/AssistJoint::kTorqueConstant;
   for (int k = 0; k < 1; ++k) j.updateIntent(100, 5, .02f);
   assert(!j.moving && j.secondaryGoal == 100);
@@ -42,13 +53,14 @@ int main(int argc, char**) {
   for (int k = 0; k < 40; ++k) j.updateIntent(100, 5, .02f);
   assert(j.moving && j.secondaryGoal > 110 && j.lead == AssistJoint::kAssistLeadMaxDeg);
   assert(fabsf(j.intentVelocity-(100*AssistJoint::kTorqueConstant)*
-               (.2f/AssistJoint::kTorqueConstant)) < 1e-4f && j.currentCap == 300);
+               ((.2f/AssistJoint::kTorqueConstant)-j.deadzone())) < 1e-4f &&
+         j.currentCap == 300);
   // A measured position jump does not redefine the integrated secondary goal.
   const float old = j.secondaryGoal;
   j.updateIntent(200, 5, .02f);
   assert(fabsf(j.secondaryGoal-old-
                (100*AssistJoint::kTorqueConstant)*
-               (.2f/AssistJoint::kTorqueConstant)*.02f) < 1e-4f);
+               ((.2f/AssistJoint::kTorqueConstant)-j.deadzone())*.02f) < 1e-4f);
   for (int k = 0; k < 26; ++k) j.updateIntent(200, 0, .02f);
   const float releasedReference = 200 + AssistJoint::kAssistReleaseLeadScale *
       AssistJoint::kAssistLeadMaxDeg;
@@ -120,7 +132,7 @@ int main(int argc, char**) {
 
   // The emitted position target is deliberately rate-limited even when the
   // effort and lead reference change sharply in one feedback sample.
-  j = joint(); j.observerTau = 0; j.measuredValid = true;
+  j = joint(); j.measuredValid = true;
   j.measuredVelocity = 0; j.lastSample = 0; j.goal = j.secondaryGoal = 100;
   j.moving = true; j.direction = 1;
   bool write = false;
@@ -137,7 +149,7 @@ int main(int argc, char**) {
   assert(fabsf(j.effort) < .001f && !write);
   j = joint(); j.bias = 5;
   assert(!j.sample(100, 0, -95, 20, false, true, write));
-  assert(fabsf(j.effort-100.0f/11) < .001f); // alpha=dt/(tau+dt)
+  assert(fabsf(j.effort-100.0f) < .001f); // first One-Euro sample seeds the filter
   assert(j.sample(100, 0, 0, 521, false, true, write) == ASSIST_REASON_FEEDBACK_STALE);
   assert(j.sample(NAN, 0, 0, 540, false, true, write) == ASSIST_REASON_FEEDBACK_INVALID);
   j = joint();

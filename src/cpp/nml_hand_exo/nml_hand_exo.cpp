@@ -360,10 +360,11 @@ void NMLHandExo::fillControlTelemetry(int index, FastTelemetryRecord& r) {
 
 uint8_t NMLHandExo::getFastTelemetryRecords(
     const uint8_t* ids, uint8_t count, FastTelemetryRecord* records,
-    uint8_t& methodOut, uint32_t timeoutMs) {
+    uint8_t& methodOut, uint32_t timeoutMs, uint32_t fieldMask) {
   methodOut = FAST_TELEM_METHOD_FAILED;
   if (!ids || !records) return 0;
   count = min(count, (uint8_t)32);
+  const bool extended = (fieldMask & FAST_TELEM_FIELDS_EXTENDED) != 0;
   serviceJointModels();
   const bool estimated = telemetryEstimated();
   for (uint8_t i = 0; i < count; ++i) {
@@ -410,7 +411,8 @@ uint8_t NMLHandExo::getFastTelemetryRecords(
 
   DYNAMIXEL::XELInfoSyncRead_t xels[32] = {};
   DYNAMIXEL::InfoSyncReadInst_t info = {};
-  uint8_t buffers[32][DYNAMIXEL_PRESENT_BLOCK_LENGTH] = {};
+  constexpr uint16_t kMaxTelemetryBlockLength = DYNAMIXEL_EXTENDED_BLOCK_LENGTH;
+  uint8_t buffers[32][kMaxTelemetryBlockLength] = {};
   uint8_t packet[256];
   uint8_t slots[32];
   uint8_t packed = 0;
@@ -424,13 +426,39 @@ uint8_t NMLHandExo::getFastTelemetryRecords(
   if (!packed) return count;
   info.packet.p_buf = packet;
   info.packet.buf_capacity = sizeof(packet);
-  info.addr = DYNAMIXEL_PRESENT_BLOCK_ADDRESS;
-  info.addr_length = DYNAMIXEL_PRESENT_BLOCK_LENGTH;
+  info.addr = extended ? DYNAMIXEL_EXTENDED_BLOCK_ADDRESS
+                       : DYNAMIXEL_PRESENT_BLOCK_ADDRESS;
+  info.addr_length = extended ? DYNAMIXEL_EXTENDED_BLOCK_LENGTH
+                              : DYNAMIXEL_PRESENT_BLOCK_LENGTH;
   info.p_xels = xels;
   info.xel_count = packed;
   info.is_info_changed = true;
   while (DXL_SERIAL.available() > 0) DXL_SERIAL.read();
-  const uint8_t got = EXO_PROFILE_CALL(DXL_READ, dxl_.syncRead(&info, timeoutMs));
+  bool usedFastSyncRead = false;
+  uint8_t got = 0;
+#if DYNAMIXEL_ENABLE_FAST_SYNC_READ
+  static bool fastSyncReadDisabled = false;
+  static uint8_t fastSyncReadFailures = 0;
+  // Fast Sync Read (0x8A) combines all status payloads into one packet. It is
+  // supported by X330 firmware v46+, including the XC330/XL330 family. If a
+  // device or mixed bus does not support it, rebuild the instruction as a
+  // normal Sync Read below so compatibility costs one bounded retry instead
+  // of changing the wire format or returning fabricated samples.
+  if (!fastSyncReadDisabled) {
+    got = EXO_PROFILE_CALL(DXL_READ, dxl_.fastSyncRead(&info, timeoutMs));
+    if (got == packed && dxl_.getLastLibErrCode() == DXL_LIB_OK) {
+      usedFastSyncRead = true;
+      fastSyncReadFailures = 0;
+    } else {
+      if (++fastSyncReadFailures >= 3) fastSyncReadDisabled = true;
+      info.packet.is_completed = false;
+      info.is_info_changed = true;
+    }
+  }
+#endif
+  if (!usedFastSyncRead) {
+    got = EXO_PROFILE_CALL(DXL_READ, dxl_.syncRead(&info, timeoutMs));
+  }
   // The library does not supply a reliable per-slot completion bitmap.
   // A partial response must never decode unfilled buffers as physical zeros.
   // Retry a partial frame with bounded one-motor reads instead. This is only
@@ -473,7 +501,8 @@ uint8_t NMLHandExo::getFastTelemetryRecords(
     return count;
   }
 
-  methodOut = FAST_TELEM_METHOD_SYNC_READ;
+  methodOut = usedFastSyncRead ? FAST_TELEM_METHOD_FAST_SYNC_READ
+                               : FAST_TELEM_METHOD_SYNC_READ;
   const uint32_t now = millis();
   for (uint8_t p = 0; p < packed; ++p) {
     if (xels[p].error != 0) continue;
@@ -482,6 +511,22 @@ uint8_t NMLHandExo::getFastTelemetryRecords(
     memcpy(&r.current_mA, buffers[p] + DYNAMIXEL_PRESENT_CURRENT_OFFSET, 2);
     memcpy(&r.velocity_raw, buffers[p] + DYNAMIXEL_PRESENT_VELOCITY_OFFSET, 4);
     memcpy(&r.position_ticks, buffers[p] + DYNAMIXEL_PRESENT_POSITION_OFFSET, 4);
+    if (extended) {
+      memcpy(&r.realtime_tick_ms,
+             buffers[p] + DYNAMIXEL_EXTENDED_REALTIME_TICK_OFFSET, 2);
+      r.moving = buffers[p][DYNAMIXEL_EXTENDED_MOVING_OFFSET];
+      r.moving_status = buffers[p][DYNAMIXEL_EXTENDED_MOVING_STATUS_OFFSET];
+      memcpy(&r.present_pwm,
+             buffers[p] + DYNAMIXEL_EXTENDED_PRESENT_PWM_OFFSET, 2);
+      memcpy(&r.velocity_trajectory_raw,
+             buffers[p] + DYNAMIXEL_EXTENDED_VELOCITY_TRAJECTORY_OFFSET, 4);
+      memcpy(&r.position_trajectory_ticks,
+             buffers[p] + DYNAMIXEL_EXTENDED_POSITION_TRAJECTORY_OFFSET, 4);
+      memcpy(&r.input_voltage_dV,
+             buffers[p] + DYNAMIXEL_EXTENDED_INPUT_VOLTAGE_OFFSET, 2);
+      r.present_temperature_C = buffers[p][DYNAMIXEL_EXTENDED_TEMPERATURE_OFFSET];
+      r.backup_ready = buffers[p][DYNAMIXEL_EXTENDED_BACKUP_READY_OFFSET];
+    }
     const float angle = r.position_ticks * 360.0f / PULSE_RESOLUTION;
     if (!isfinite(angle) || fabsf(angle) > 36000.0f) continue;
     r.absolute_cdeg = (int32_t)roundf(angle * 100.0f);
@@ -495,12 +540,12 @@ uint8_t NMLHandExo::getFastTelemetryRecords(
                                 r.current_mA, true, now);
     updateTelemetryObserver(index, r);
     fillControlTelemetry(index, r);
+    if (extended) r.control_flags |= FAST_CONTROL_RAW_TABLE_VALID;
   }
   return count;
 }
 
 bool NMLHandExo::motionActive() const {
-  if (romCalPhase_ != ROM_CAL_IDLE && romCalPhase_ != ROM_CAL_DONE) return true;
   for (int i = 0; i < numMotors_; ++i) {
     if (motorReachable_[i] && torqueEnabled_[i] &&
         (directCommandActive_[i] || motorMoving_[i])) return true;
@@ -574,12 +619,6 @@ String NMLHandExo::getJointModel(uint8_t id) {
       " stiffness=" + String(m.params.stiffness, 6) +
       " moment=" + String(m.params.moment, 6) +
       " trigger=" + (isfinite(m.trigger) ? String(m.trigger, 6) : String("nan"));
-  for (uint8_t d = 0; d < 2; ++d) {
-    const auto& p = m.pulseResponses[d];
-    const String prefix = d == 0 ? " pulse_flex_" : " pulse_extend_";
-    out += prefix + "slope=" + String(p.slope, 6) + prefix + "samples=" + String(p.movingSamples) +
-           prefix + "no_motion=" + String(p.noMotionSamples) + prefix + "gradients=" + String(p.gradientSamples);
-  }
   return out;
 }
 bool NMLHandExo::setEstimateHoldoff(uint32_t ms) {
@@ -690,6 +729,12 @@ String NMLHandExo::getDeviceInfo(bool includeLiveTelemetry) {
 int NMLHandExo::getMotorCount() {
   return numMotors_;
 }
+bool NMLHandExo::isMotorReachable(uint8_t id) const {
+  for (int i = 0; i < numMotors_; ++i) {
+    if (motorIds_[i] == id) return motorReachable_[i];
+  }
+  return false;
+}
 bool NMLHandExo::isMotorFlipped(uint8_t id) {
   int index = getIndexById(id);
   if (index == -1) return false;
@@ -748,749 +793,6 @@ bool NMLHandExo::isExoCalibrating() {
 }
 
 // ====================================================================================
-// ==================== Impedance range-of-motion calibration =========================
-// ====================================================================================
-//
-// This is a non-blocking state machine, not a loop. beginRomCalibration() only
-// arms it; all of the work happens one bounded step at a time in
-// serviceRomCalibration(), which update() calls every pass. That is deliberate:
-// the control loop also services the direct-control watchdog and the current
-// governor, and a blocking ramp here would starve both. Every tuning value it
-// reads is a ROM_CAL_* constant from config.h -- see the block header there.
-//
-// FLEX/EXTEND use the resolved absolute axis from getGestureSpan, compensating
-// the current writer's flip once. Measured wrong-way motion permits one bounded
-// sign correction after settling; a second mismatch aborts the campaign.
-
-bool NMLHandExo::beginRomCalibration(uint8_t id, RomCalDirection direction) {
-  // A sweep drives current directly, so the fleet must already be in CURRENT
-  // mode. Refusing here (rather than silently switching) keeps the mode change
-  // -- which turns torque off on every motor -- an explicit host decision.
-  // A fresh single-joint sweep replaces any queue a prior batch left behind.
-  romCalQueueCount_ = 0;
-  romCalQueueCursor_ = 0;
-  return romCalArmMotor(id, direction);
-}
-
-bool NMLHandExo::romCalArmMotor(uint8_t id, RomCalDirection direction) {
-  if (motorControlMode_ != "CURRENT") return false;
-  const int index = getIndexById(id);
-  if (index < 0) return false;
-  if (romCalPhase_ != ROM_CAL_IDLE) return false;   // one sweep at a time
-  if (positionHoldActive_[index]) return false;      // don't fight a held joint
-
-  // Reject an unreachable motor. A failed Dynamixel read returns 0.0 -- which is
-  // finite -- so an offline motor would otherwise arm, ramp to the ceiling
-  // against a phantom "0 deg that never moves," and report a bogus endstop. Two
-  // guards: motorReachable_ (set at startup by ping) rejects a never-connected
-  // ID, and re-reading the position with an explicit error check rejects one
-  // that has since dropped off the bus. Only a read that both succeeds AND is
-  // finite is trusted as the return-home reference.
-  if (!motorReachable_[index]) return false;
-  const float startAngle = EXO_PROFILE_CALL(DXL_READ, dxl_.getPresentPosition(id, UNIT_DEGREE));
-  if (dxl_.getLastLibErrCode() != DXL_LIB_OK || !isfinite(startAngle)) {
-    return false;
-  }
-
-  romCalId_ = id;
-  romCalIndex_ = index;
-  romCalDir_ = direction;
-  romCalStatus_ = ROM_CAL_STATUS_NONE;
-  romCalHomeAngle_ = startAngle;
-  romCalLastAngle_ = startAngle;
-  romCalEndstopAngle_ = startAngle;
-  romCalCurrentMa_ = ROM_CAL_START_CURRENT_MA;
-  romCalDirLocked_ = false;
-
-  // Use the same resolved absolute flexion axis as gestures. That axis can
-  // override a flip flag when home leaves only a short stub on its preferred
-  // side. Undo the writer's flip here so the physical current follows the axis.
-  const float span = getGestureSpan(id);
-  if (!isfinite(span) || fabsf(span) < ROM_CAL_ONSET_DEG) return false;
-  romCalSign_ = (direction == ROM_CAL_DIR_FLEX ? 1.0f : -1.0f) *
-                (span >= 0 ? 1.0f : -1.0f) * (flipMotor_[index] ? -1.0f : 1.0f);
-
-  const unsigned long now = millis();
-  romCalStartMs_ = now;
-  romCalLastStepMs_ = now;
-  romCalPulseCount_ = 0;
-  romCalFitSamples_ = 0;
-  romCalStallPulses_ = 0;
-  romCalCeilingNoMotionPulses_ = 0;
-  romCalSignReversed_ = false;
-  romCalStopRequested_ = false;
-  romCalReason_ = "none";
-  romCalPulseOnMs_ = romCalMaxPulseOnMs_ = 0;
-  romCalFeedbackAngle_ = startAngle;
-  romCalFeedbackVelocity_ = NAN;
-  romCalFeedbackVelocityRaw_ = 0;
-  romCalSettleCheck_ = "none";
-  romCalSettleWindow_.reset();
-  romCalRecoveries_ = romCalFeedbackFailures_ = 0;
-  romCalMaxExcursionDeg_ = 0;
-  romCalPulseMaxExcursion_ = 0;
-  romCalPulseEndDelta_ = NAN;
-  romCalPulseStop_ = "none";
-  romCalFitReason_ = "no_completed_pulse";
-  romCalResponseReason_ = "no_completed_pulse";
-  romCalPredictedDeg_ = romCalObservedDeg_ = NAN;
-  // Begin each independently armed direction conservatively. Retain its final
-  // response for inspection until that direction is calibrated again.
-  jointModels_[index].pulseResponses[direction] = PulseResponseModel{};
-
-  // Clear a stale goal before torque-on. A pulse starts only with valid feedback
-  // and room inside the stored joint limits.
-  if (!writeRomSweepCurrent(0)) return false;
-  enableTorque(id, true);
-  float angle, velocity;
-  if (!romCalReadFeedback(angle, velocity)) {
-    enableTorque(id, false);
-    return false;
-  }
-  // The prior direction can still be coasting when the host arms this one.
-  // Observe a full zero-current rest before the FIRST pulse as well.
-  romCalPulseStartAngle_ = romCalPulsePeakAngle_ = angle;
-  romCalPulseValid_ = false;
-  romCalRestStartMs_ = millis();
-  romCalSettleWindow_.reset();
-  romCalPhase_ = ROM_CAL_REST;
-  debugPrint("[ROM] Calibration armed: id=" + String(id) + " dir=" +
-             String(direction == ROM_CAL_DIR_FLEX ? "flex" : "extend"));
-  return true;
-}
-
-bool NMLHandExo::isRomCalibrating() const {
-  return romCalPhase_ != ROM_CAL_IDLE;
-}
-
-bool NMLHandExo::canStartRomCalibration() const {
-  // Cheap precheck the parser can gate its OK: ack on WITHOUT touching a motor.
-  // Keeping it side-effect-free is what lets the ack be emitted before any
-  // ROM_CAL_RESULT line: a batch that armed (and reported skips) first would
-  // put a result line on the wire ahead of its own ack, and a host reading the
-  // first framed reply would see the result instead of the OK. Per-motor
-  // reachability is deliberately NOT checked here -- an offline motor is
-  // reported as an aborted result in the async stream, after the ack.
-  return motorControlMode_ == "CURRENT" && romCalPhase_ == ROM_CAL_IDLE;
-}
-
-bool NMLHandExo::beginRomCalibrationBatch(const uint8_t* ids, uint8_t count,
-                                          RomCalDirection direction) {
-  if (!ids || count == 0 || count > N_MOTORS) return false;
-  if (!canStartRomCalibration()) return false;
-
-  // Load the queue and start it. romCalAdvanceQueue arms the first reachable
-  // motor and reports any offline motors ahead of it as aborted results. The
-  // CALLER (the parser) must already have emitted its OK: ack before calling
-  // this, so those result lines follow the ack on the wire rather than racing
-  // ahead of it.
-  for (uint8_t k = 0; k < count; ++k) romCalQueue_[k] = ids[k];
-  romCalQueueCount_ = count;
-  romCalQueueCursor_ = 0;
-  romCalQueueDir_ = direction;
-
-  romCalAdvanceQueue();
-  return true;
-}
-
-void NMLHandExo::romCalAdvanceQueue() {
-  // Arm the next queued motor. An unreachable queued motor is reported (as
-  // aborted) and skipped so the host still sees one result per requested motor
-  // and one offline joint does not abort the rest of a gesture. When the queue
-  // is exhausted the campaign is over and the machine is left idle.
-  while (romCalQueueCursor_ < romCalQueueCount_) {
-    const uint8_t id = romCalQueue_[romCalQueueCursor_++];
-    if (romCalArmMotor(id, romCalQueueDir_)) return;
-    // Report the skip. romCalReport() emits the line but, unlike romCalFinish(),
-    // does NOT itself advance the queue -- this loop does, so there is no mutual
-    // recursion between the two.
-    romCalId_ = id;
-    romCalDir_ = romCalQueueDir_;
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalHomeAngle_ = NAN;
-    romCalCurrentMa_ = 0.0f;
-    romCalPulseCount_ = romCalFitSamples_ = 0;
-    romCalIndex_ = getIndexById(id);
-    romCalReason_ = "unreachable";
-    romCalFeedbackAngle_ = NAN;
-    romCalPulseOnMs_ = romCalMaxPulseOnMs_ = romCalRecoveries_ = 0;
-    romCalMaxExcursionDeg_ = 0;
-    romCalPredictedDeg_ = romCalObservedDeg_ = NAN;
-    romCalFitReason_ = romCalResponseReason_ = "unreachable";
-    romCalPulseStop_ = "none";
-    romCalReport();
-  }
-  romCalQueueCount_ = 0;
-  romCalQueueCursor_ = 0;
-  romCalPhase_ = ROM_CAL_IDLE;
-}
-
-void NMLHandExo::romCalBeginReturnHome() {
-  // A fault must never turn into another move. Automatic return is disabled
-  // by default even after success; the operator may choose Home explicitly.
-  if (!ROM_CAL_AUTO_RETURN_HOME || romCalStatus_ == ROM_CAL_STATUS_ABORTED ||
-      romCalStatus_ == ROM_CAL_STATUS_TIMEOUT) {
-    romCalFinish();
-    return;
-  }
-  // Stop pushing, then hold the joint back to its start angle with a modest,
-  // bounded current. holdRelativePosition switches only this ID to
-  // CURRENT_POSITION and clamps to the calibrated window, so this cannot drive
-  // the joint past its limits.
-  stopDirectControl(romCalId_);
-  const float homeRelative = romCalHomeAngle_ - zeroOffsets_[romCalIndex_];
-  const float relative = flipMotor_[romCalIndex_] ? -homeRelative : homeRelative;
-  holdRelativePosition(romCalId_, relative, ROM_CAL_RETURN_CURRENT_MA);
-  romCalReturnStartMs_ = millis();
-  romCalPhase_ = ROM_CAL_RETURN;
-}
-
-void NMLHandExo::romCalFinish() {
-  if (romCalStatus_ == ROM_CAL_STATUS_ABORTED || romCalStatus_ == ROM_CAL_STATUS_TIMEOUT) {
-    // A stop or fault ends the campaign; it must not arm the next queued ID.
-    romCalQueueCount_ = romCalQueueCursor_ = 0;
-  }
-  // Release the return hold (restores the global CURRENT mode for this ID with
-  // torque off) and report the outcome, then advance to the next queued motor
-  // (for a gesture/batch sweep) or go idle (single-joint sweep).
-  if (isPositionHoldActive(romCalId_)) releasePositionHold(romCalId_);
-  stopDirectControl(romCalId_);
-  enableTorque(romCalId_, false);
-  romCalReport();
-  // Return to IDLE BEFORE advancing: romCalArmMotor refuses to arm unless the
-  // machine is idle, so the next queued motor could never arm while this one's
-  // phase still read RETURN. romCalAdvanceQueue then arms the next motor or, if
-  // the queue is empty/spent (a single-joint sweep, or the campaign's end),
-  // leaves it idle.
-  romCalPhase_ = ROM_CAL_IDLE;
-  romCalAdvanceQueue();
-}
-
-void NMLHandExo::romCalReport() {
-  // Emit one ROM_CAL_RESULT line for the current target. Pure reporting: no
-  // motor I/O and no queue advance, so both romCalFinish() and the skip path
-  // in romCalAdvanceQueue() can call it without re-entering each other.
-  const char* dirStr = (romCalDir_ == ROM_CAL_DIR_FLEX) ? "flex" : "extend";
-  const char* statusStr = "aborted";
-  switch (romCalStatus_) {
-    case ROM_CAL_STATUS_OK:      statusStr = "ok";      break;
-    case ROM_CAL_STATUS_CEILING: statusStr = "ceiling"; break;
-    case ROM_CAL_STATUS_TIMEOUT: statusStr = "timeout"; break;
-    case ROM_CAL_STATUS_LIMIT:   statusStr = "limit";   break;
-    default:                     statusStr = "aborted"; break;
-  }
-
-  String line = "ROM_CAL_RESULT: id=" + String(romCalId_) +
-                " dir=" + String(dirStr) +
-                " home=" + String(romCalHomeAngle_, 2);
-  if (romCalStatus_ == ROM_CAL_STATUS_OK) {
-    line += " endstop=" + String(romCalEndstopAngle_, 2);
-  } else {
-    line += " endstop=nan";
-  }
-  line += " current_mA=" + String(romCalCurrentMa_, 0) +
-          " status=" + String(statusStr) +
-          " pulses=" + String(romCalPulseCount_) +
-          " fit_samples=" + String(romCalFitSamples_) +
-          " model_gain=" + (romCalIndex_ >= 0 ?
-              String(jointModels_[romCalIndex_].params.gain, 6) : String("nan")) +
-          " reason=" + String(romCalReason_) +
-          " pulse_on_ms=" + String(romCalPulseOnMs_) +
-          " max_pulse_on_ms=" + String(romCalMaxPulseOnMs_) +
-          " pulse_stop=" + String(romCalPulseStop_) +
-          " max_excursion_deg=" + String(romCalMaxExcursionDeg_, 2) +
-          " fit_reason=" + String(romCalFitReason_) +
-          " predicted_deg=" + String(romCalPredictedDeg_, 3) +
-          " observed_deg=" + String(romCalObservedDeg_, 3) +
-          " response_reason=" + String(romCalResponseReason_) +
-          " recoveries=" + String(romCalRecoveries_) +
-          " angle=" + String(romCalFeedbackAngle_, 2) +
-          " velocity_deg_s=" + String(romCalFeedbackVelocity_, 3) +
-          " velocity_raw=" + String(romCalFeedbackVelocityRaw_) +
-          " settle_check=" + String(romCalSettleCheck_) +
-          " settle_span_deg=" + String(romCalSettleWindow_.span(), 3) +
-          " settle_quiet_ms=" + String(romCalSettleWindow_.quietMs()) +
-          " net_travel_deg=" + String(romCalFeedbackAngle_ - romCalHomeAngle_, 3);
-  line += " ceiling_no_motion_pulses=" + String(romCalCeilingNoMotionPulses_);
-  if (romCalIndex_ >= 0) {
-    const auto& response = jointModels_[romCalIndex_].pulseResponses[romCalDir_];
-    line += " response_samples=" + String(response.movingSamples) +
-            " no_motion_samples=" + String(response.noMotionSamples);
-    line += " limit_min=" + String(jointLimits_[romCalIndex_][0], 2) +
-            " limit_max=" + String(jointLimits_[romCalIndex_][1], 2);
-  }
-  // Append the command delimiter so the line self-frames. This result is
-  // emitted asynchronously with no following command, so under the dual-CDC
-  // host transport it must terminate with the delimiter to be published as its
-  // own reply frame -- an unterminated line is held pending until the NEXT
-  // delimited reply, which for a standalone sweep result never comes. (The
-  // class emits via telemetryPrintln rather than the parser's commandPrint to
-  // avoid a dependency on utils.h; the delimiter is what the host frames on.)
-  line += COMMAND_DELIMITER;
-  telemetryPrintln(line);
-
-  // Clear only the per-sweep status. The PHASE is owned by the caller
-  // (romCalAdvanceQueue arms the next motor or idles), so it is not touched
-  // here -- that is what keeps report and advance from fighting over it.
-  romCalStatus_ = ROM_CAL_STATUS_NONE;
-}
-
-void NMLHandExo::cancelRomCalibration() {
-  if (romCalPhase_ == ROM_CAL_IDLE) return;
-  // Cancel the WHOLE campaign: drop any remaining queued motors so the sweep
-  // does not simply advance to the next joint after this one returns home.
-  romCalQueueCount_ = 0;
-  romCalQueueCursor_ = 0;
-  romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-  romCalReason_ = "cancelled";
-  // Stop and report through the normal finish path. An aborted status never
-  // initiates a return, including builds that opt into return after success.
-  stopDirectControl(romCalId_);
-  romCalBeginReturnHome();
-}
-
-void NMLHandExo::romCalReportPulse() {
-  const auto& p = jointModels_[romCalIndex_].pulseResponses[romCalDir_];
-  String line = "ROM_CAL_PULSE: id=" + String(romCalId_) +
-      " dir=" + String(romCalDir_ == ROM_CAL_DIR_FLEX ? "flex" : "extend") +
-      " pulse=" + String(romCalPulseCount_) + " current_mA=" + String(romCalCurrentMa_, 0) +
-      " shape=" + String(ROM_CAL_SHAPE_STEP_MS == 5 ? "gaussian" : "triangle") +
-      " shape_step_ms=" + String(ROM_CAL_SHAPE_STEP_MS) +
-      " exposure_mA_ms=" + String(romCalExposure_.impulse * 1000.0f, 2) +
-      " on_ms=" + String(romCalPulseOnMs_) + " predicted_deg=" + String(romCalPredictedDeg_, 3) +
-      " observed_deg=" + String(romCalObservedDeg_, 3) + " target_deg=" + String(ROM_CAL_TARGET_TRAVEL_DEG, 3) +
-      " slope=" + String(p.slope, 6) + " response_samples=" + String(p.movingSamples) +
-      " no_motion_samples=" + String(p.noMotionSamples) + " gradients=" + String(p.gradientSamples) +
-      " response_reason=" + String(romCalResponseReason_) + " fit_reason=" + String(romCalFitReason_) +
-      " pulse_stop=" + String(romCalPulseStop_) +
-      " peak_excursion_deg=" + String(romCalPulseMaxExcursion_, 3) +
-      " pulse_end_delta_deg=" + String(romCalPulseEndDelta_, 3) +
-      " ceiling_no_motion_pulses=" + String(romCalCeilingNoMotionPulses_) + COMMAND_DELIMITER;
-  telemetryPrintln(line);
-}
-
-bool NMLHandExo::romCalReadPosition(float& angle) {
-  const int32_t ticks = EXO_PROFILE_CALL(DXL_READ, dxl_.readControlTableItem(
-      (uint8_t)PRESENT_POSITION, romCalId_, (uint32_t)ROM_CAL_IO_TIMEOUT_MS));
-  if (dxl_.getLastLibErrCode() != DXL_LIB_OK) return false;
-  angle = ticks * (360.0f / PULSE_RESOLUTION);
-  if (!isfinite(angle) || fabsf(angle) > 36000.0f) return false;
-  romCalFeedbackAngle_ = angle;
-  if (romCalPhase_ == ROM_CAL_REST) {
-    romCalSettleWindow_.observe(angle, millis(), ROM_CAL_SETTLED_POSITION_DEG, ROM_CAL_SETTLED_MAX_GAP_MS);
-  }
-  return true;
-}
-
-bool NMLHandExo::romCalReadFeedback(float& angle, float& velocity) {
-  if (!romCalReadPosition(angle)) return false;
-  const int32_t raw = EXO_PROFILE_CALL(DXL_READ, dxl_.readControlTableItem(
-      (uint8_t)PRESENT_VELOCITY, romCalId_, (uint32_t)ROM_CAL_IO_TIMEOUT_MS));
-  velocity = raw * (0.229f * 6.0f);
-  if (dxl_.getLastLibErrCode() != DXL_LIB_OK || !isfinite(velocity)) velocity = NAN;
-  romCalFeedbackVelocityRaw_ = raw;
-  romCalFeedbackVelocity_ = velocity;
-  return true; // velocity failure rejects fitting, never fabricates a speed
-}
-
-void NMLHandExo::romCalRecoverFeedback() {
-  // A missed read never leaves current applied while we retry. Discard the
-  // incomplete pulse, rest, and require fresh feedback before retrying at the
-  // SAME amplitude. No gain/stall update is based on the failed sample.
-  if (!writeRomSweepCurrent(0)) {
-    romCalReason_ = "stop_write";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  if (++romCalFeedbackFailures_ > ROM_CAL_MAX_FEEDBACK_RECOVERIES) {
-    romCalReason_ = "position_read";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  ++romCalRecoveries_;
-  romCalPulseValid_ = false;
-  romCalFitReason_ = "position_unavailable";
-  romCalRestStartMs_ = millis();
-  romCalSettleWindow_.reset();
-  romCalPhase_ = ROM_CAL_REST;
-}
-
-bool NMLHandExo::romCalStartPulse(float angle, float velocity) {
-  if (romCalPhase_ != ROM_CAL_IDLE && millis() - romCalStartMs_ >= ROM_CAL_TIMEOUT_MS) {
-    romCalReason_ = "sweep_timeout";
-    romCalStatus_ = ROM_CAL_STATUS_TIMEOUT;
-    romCalFinish();
-    return false;
-  }
-  // Diagnostic output and fitting occur at zero current. Refresh afterwards
-  // so a blocked text endpoint cannot make the next pulse use stale feedback.
-  if (!romCalReadFeedback(angle, velocity)) {
-    romCalReason_ = "position_read";
-    romCalFitReason_ = "position_unavailable";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return false;
-  }
-  if (romCalPhase_ == ROM_CAL_REST && !romCalCheckTravel(angle)) return false;
-  const float physicalSign = romCalSign_ * (flipMotor_[romCalIndex_] ? -1.0f : 1.0f);
-  const float lo = jointLimits_[romCalIndex_][0], hi = jointLimits_[romCalIndex_][1];
-  if (!isfinite(angle) || !isfinite(lo) || !isfinite(hi) || lo > hi ||
-      angle < lo || angle > hi ||
-      (physicalSign < 0 && angle <= lo + DIRECT_LIMIT_MARGIN_DEG) ||
-      (physicalSign > 0 && angle >= hi - DIRECT_LIMIT_MARGIN_DEG)) {
-    romCalStatus_ = angle < lo || angle > hi ? ROM_CAL_STATUS_ABORTED : ROM_CAL_STATUS_LIMIT;
-    romCalReason_ = angle < lo || angle > hi ? "outside_limits" : "stored_limit";
-    // A rejected start has not driven a pulse. Do not turn it into an implicit
-    // return move (whose target would be clamped if the start is out of range).
-    if (romCalPhase_ == ROM_CAL_IDLE) romCalFinish();
-    else romCalBeginReturnHome();
-    return false;
-  }
-  romCalSettleCheck_ = "pulse_start";
-  const bool quietPosition = romCalPhase_ != ROM_CAL_REST ||
-      romCalSettleWindow_.quietMs() >= ROM_CAL_SETTLED_WINDOW_MS;
-  if (!isfinite(velocity) || fabsf(velocity) > ROM_CAL_SETTLED_SPEED_DEG_S || !quietPosition) {
-    if (isfinite(velocity) && romCalPhase_ == ROM_CAL_REST &&
-        millis()-romCalRestStartMs_ < ROM_CAL_SETTLE_TIMEOUT_MS) {
-      // A completed pulse has already been counted/fitted. Wait at zero without
-      // processing that observation again or increasing amplitude again.
-      romCalPulseValid_ = false;
-      if (fabsf(velocity) > ROM_CAL_SETTLED_SPEED_DEG_S) romCalSettleWindow_.reset();
-      return false;
-    }
-    romCalReason_ = isfinite(velocity) ? "not_settled" : "velocity_read";
-    romCalFitReason_ = isfinite(velocity) ? "not_settled" : "velocity_unavailable";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return false;
-  }
-  romCalPulseStartAngle_ = romCalPulsePeakAngle_ = angle;
-  romCalPulseStartVelocity_ = velocity;
-  romCalPulseMaxExcursion_ = 0;
-  romCalPulseEndDelta_ = NAN;
-  romCalPredictedDeg_ = jointModels_[romCalIndex_].pulseResponses[romCalDir_].predict(romCalCurrentMa_);
-  // This control feedback seeds the next estimate even though fleet telemetry
-  // remains estimated. Zero is the off-phase command, not measured consumption.
-  jointModels_[romCalIndex_].correct(angle, velocity, 0, true, millis());
-  if (!writeRomSweepCurrent(romCalSign_ * romCalCurrentMa_ * romPulseShape(0, ROM_CAL_SHAPE_STEP_MS))) {
-    romCalReason_ = "current_write";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return false;
-  }
-  romCalPulseStartMs_ = millis();
-  romCalSettleWindow_.reset();
-  romCalShapeSlot_ = 0;
-  romCalExpectedCurrent_ = directCommandDirection_[romCalIndex_];
-  romCalExposure_.reset(romCalPulseStartMs_, jointModels_[romCalIndex_].params.time_constant);
-  romCalExposure_.command(romCalExpectedCurrent_, romCalPulseStartMs_);
-  romCalLastStepMs_ = romCalPulseStartMs_;
-  romCalPhase_ = ROM_CAL_RAMP;
-  romCalPulseValid_ = true;
-  romCalPulseLimited_ = false;
-  romCalPulseStop_ = "powered";
-  return true;
-}
-
-bool NMLHandExo::romCalCheckTravel(float angle) {
-  const float excursion = fabsf(angle - romCalPulseStartAngle_);
-  romCalMaxExcursionDeg_ = fmaxf(romCalMaxExcursionDeg_, excursion);
-  romCalPulseMaxExcursion_ = fmaxf(romCalPulseMaxExcursion_, excursion);
-  const float lo = jointLimits_[romCalIndex_][0], hi = jointLimits_[romCalIndex_][1];
-  if (angle < lo || angle > hi || excursion >= ROM_CAL_MAX_EXCURSION_DEG) {
-    romCalReason_ = angle < lo || angle > hi ? "outside_limits" : "excursion_limit";
-    romCalFitReason_ = "excessive_travel";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return false;
-  }
-  const float sign = romCalSign_ * (flipMotor_[romCalIndex_] ? -1.0f : 1.0f);
-  if ((sign < 0 && angle <= lo + DIRECT_LIMIT_MARGIN_DEG) ||
-      (sign > 0 && angle >= hi - DIRECT_LIMIT_MARGIN_DEG)) {
-    romCalStatus_ = ROM_CAL_STATUS_LIMIT;
-    romCalReason_ = "stored_limit";
-    romCalFitReason_ = "stored_limit";
-    romCalBeginReturnHome();
-    return false;
-  }
-  return true;
-}
-
-void NMLHandExo::romCalEndPulse(const char* reason) {
-  // Stop current before any read or reporting, including early travel cutoffs.
-  romCalPulseStop_ = reason;
-  if (!writeRomSweepCurrent(0)) {
-    romCalReason_ = "stop_write";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  romCalPulseOnMs_ = millis() - romCalPulseStartMs_;
-  if (romCalPulseOnMs_ > ROM_CAL_PULSE_ON_MS + ROM_CAL_STEP_INTERVAL_MS) {
-    romCalReason_ = "pulse_overrun";
-    romCalFitReason_ = "pulse_overrun";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  if (strcmp(reason, "time") == 0 && romCalShapeSlot_ + 1 < ROM_CAL_PULSE_ON_MS / ROM_CAL_SHAPE_STEP_MS) {
-    romCalReason_ = romCalFitReason_ = "shape_overrun";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  romCalRestStartMs_ = millis();
-  romCalSettleWindow_.reset();
-  romCalPhase_ = ROM_CAL_REST;
-  float angle, velocity;
-  if (!romCalReadFeedback(angle, velocity)) {
-    romCalRecoverFeedback();
-    return;
-  }
-  romCalPulsePeakAngle_ = angle;
-  romCalPulseEndDelta_ = angle - romCalPulseStartAngle_;
-  if (!romCalCheckTravel(angle)) return;
-  jointModels_[romCalIndex_].correct(angle, velocity, 0, true, millis());
-}
-
-void NMLHandExo::romCalCompletePulse(float angle, float velocity) {
-  romCalFeedbackFailures_ = 0;
-  ++romCalPulseCount_;
-  const float span = getGestureSpan(romCalId_);
-  const float wantSign = (romCalDir_ == ROM_CAL_DIR_FLEX ? 1.0f : -1.0f) *
-                         (span >= 0 ? 1.0f : -1.0f);
-  romCalObservedDeg_ = (angle - romCalPulseStartAngle_) * wantSign;
-  // Short pulses may travel mostly during coast. Count the measured response
-  // of a powered pulse, not a timer tick at zero command, as progress.
-  if ((angle - romCalPulsePeakAngle_) * wantSign > 0) romCalPulsePeakAngle_ = angle;
-  const float delta = romCalPulsePeakAngle_ - romCalPulseStartAngle_;
-  jointModels_[romCalIndex_].correct(angle, velocity, 0, true, millis());
-  if (romCalObservedDeg_ <= -ROM_CAL_ONSET_DEG) {
-    romCalFitReason_ = "wrong_direction";
-    // One correction only, always after zero current and the rest interval.
-    // Never learn from the wrong-way probe or oscillate the sign indefinitely.
-    if (romCalSignReversed_ || romCalDirLocked_) {
-      romCalReason_ = "wrong_direction";
-      romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-      romCalFinish();
-      return;
-    }
-    romCalResponseReason_ = "wrong_direction";
-    romCalReportPulse();
-    romCalSignReversed_ = true;
-    romCalSign_ = -romCalSign_;
-    romCalCurrentMa_ = ROM_CAL_START_CURRENT_MA;
-    romCalStartPulse(angle, velocity);
-    return;
-  }
-  if (delta * wantSign >= ROM_CAL_ONSET_DEG) romCalDirLocked_ = true;
-  const float progress = (romCalPulsePeakAngle_ - romCalEndstopAngle_) * wantSign;
-  if (progress >= ROM_CAL_ONSET_DEG) {
-    romCalEndstopAngle_ = romCalPulsePeakAngle_;
-    romCalStallPulses_ = 0;
-    // Fit from the complete powered + unpowered response, compensating the
-    // measured starting velocity. Stalls, recoil and saturation are excluded.
-    JointModelParams& params = jointModels_[romCalIndex_].params;
-    const float gain = romShapedPulseGain(params, angle - romCalPulseStartAngle_,
-        romCalPulseStartVelocity_, velocity, romCalExposure_,
-        (millis() - romCalRestStartMs_) * 0.001f, ROM_CAL_ONSET_DEG, &romCalFitReason_);
-    if (isfinite(gain) && ROM_CAL_UPDATE_MODEL_GAIN) {
-      const float bounded = JointStateModel::bound(gain,
-          params.gain * (1.0f - ROM_CAL_GAIN_CHANGE_FRAC),
-          params.gain * (1.0f + ROM_CAL_GAIN_CHANGE_FRAC));
-      params.gain += ROM_CAL_GAIN_BLEND * (bounded - params.gain);
-      ++romCalFitSamples_;
-    }
-  } else {
-    romCalFitReason_ = "insufficient_progress";
-  }
-  // Keep the actual furthest measured endpoint even when its final approach
-  // is smaller than the motion/noise threshold used for stall evidence.
-  if (progress > 0) romCalEndstopAngle_ = romCalPulsePeakAngle_;
-  auto& response = jointModels_[romCalIndex_].pulseResponses[romCalDir_];
-  // The displacement map is specific to the nominal 40-ms shaped input. Do not learn
-  // a false amplitude slope from an early-cutoff pulse of a different duration.
-  if (romCalPulseLimited_ || romCalPulseOnMs_ < ROM_CAL_PULSE_ON_MS) {
-    romCalResponseReason_ = "pulse_limited";
-  } else if (response.observe(romCalCurrentMa_, romCalObservedDeg_, ROM_CAL_ONSET_DEG)) {
-    romCalResponseReason_ = romCalObservedDeg_ < ROM_CAL_ONSET_DEG ? "no_motion" :
-                           response.gradientSamples ? "local_gradient" : "ratio_seed";
-  } else {
-    romCalResponseReason_ = "invalid_response";
-  }
-  // A small pulse can fail to overcome friction away from an endstop. Require
-  // repeated full-ceiling pulses at a stable endpoint, not merely <0.3 deg per
-  // pulse or a few accumulated encoder counts since starting the campaign.
-  const float low = fminf(angle, fminf(romCalPulseStartAngle_, romCalPulsePeakAngle_));
-  const float high = fmaxf(angle, fmaxf(romCalPulseStartAngle_, romCalPulsePeakAngle_));
-  if (romCalCurrentMa_ < ROM_CAL_MAX_CURRENT_MA || romCalPulseLimited_ ||
-      high - low > ROM_CAL_SETTLED_POSITION_DEG) {
-    romCalStallPulses_ = 0;
-  } else {
-    if (!romCalStallPulses_ ||
-        fmaxf(romCalStallHigh_, high) - fminf(romCalStallLow_, low) > ROM_CAL_SETTLED_POSITION_DEG) {
-      romCalStallLow_ = low; romCalStallHigh_ = high; romCalStallPulses_ = 0;
-    }
-    romCalStallLow_ = fminf(romCalStallLow_, low);
-    romCalStallHigh_ = fmaxf(romCalStallHigh_, high);
-    if (romCalStallPulses_ < 255) ++romCalStallPulses_;
-  }
-  if (!romCalPulseLimited_ && romCalPulseOnMs_ >= ROM_CAL_PULSE_ON_MS &&
-      romCalCurrentMa_ >= ROM_CAL_MAX_CURRENT_MA &&
-      fabsf(romCalObservedDeg_) < ROM_CAL_ONSET_DEG) {
-    if (romCalCeilingNoMotionPulses_ < 255) ++romCalCeilingNoMotionPulses_;
-  } else {
-    romCalCeilingNoMotionPulses_ = 0;
-  }
-  romCalReportPulse(); // zero current throughout this diagnostic write
-  if (romCalCurrentMa_ <= ROM_CAL_MIN_CURRENT_MA &&
-      (romCalPulseLimited_ || romCalObservedDeg_ >= ROM_CAL_PULSE_TRAVEL_DEG)) {
-    romCalReason_ = "pulse_too_large_at_min_current";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  const bool travelled = (romCalEndstopAngle_ - romCalHomeAngle_) * wantSign >= ROM_CAL_PROGRESS_DEG;
-  const bool movingEvidence = response.movingSamples >= ROM_CAL_MIN_MOVING_PULSES;
-  if (romCalStallPulses_ >= ROM_CAL_STALL_PULSES && travelled && movingEvidence) {
-    romCalStatus_ = ROM_CAL_STATUS_OK;
-    romCalReason_ = "endstop";
-    romCalBeginReturnHome();
-    return;
-  }
-  if (romCalCurrentMa_ >= ROM_CAL_MAX_CURRENT_MA && (!travelled || !movingEvidence) &&
-      romCalStallPulses_ >= ROM_CAL_STALL_PULSES) {
-    romCalStatus_ = ROM_CAL_STATUS_CEILING;
-    romCalReason_ = "current_ceiling";
-    romCalBeginReturnHome();
-    return;
-  }
-  if (romCalCeilingNoMotionPulses_ >= ROM_CAL_CEILING_NO_MOTION_PULSES) {
-    romCalStatus_ = ROM_CAL_STATUS_CEILING;
-    romCalReason_ = "response_saturated";
-    romCalBeginReturnHome();
-    return;
-  }
-  if (romCalPulseLimited_ || fabsf(angle - romCalPulseStartAngle_) >= ROM_CAL_PULSE_TRAVEL_DEG) {
-    romCalCurrentMa_ = fmaxf(ROM_CAL_MIN_CURRENT_MA, romCalCurrentMa_ - ROM_CAL_CURRENT_STEP_MA);
-  } else {
-    romCalCurrentMa_ = roundf(response.nextCurrent(romCalCurrentMa_, romCalObservedDeg_,
-        ROM_CAL_TARGET_TRAVEL_DEG, ROM_CAL_ONSET_DEG, ROM_CAL_CURRENT_STEP_MA,
-        ROM_CAL_MIN_CURRENT_MA, ROM_CAL_MAX_CURRENT_MA));
-  }
-  romCalLastAngle_ = angle;
-  romCalStartPulse(angle, velocity);
-}
-
-void NMLHandExo::serviceRomCalibration() {
-  EXO_PROFILE(CONTROL);
-  if (romCalPhase_ == ROM_CAL_IDLE) return;
-  const unsigned long now = millis();
-  if (romCalPhase_ == ROM_CAL_RETURN) {
-    float angle, velocity;
-    if (now - romCalLastStepMs_ < ROM_CAL_STEP_INTERVAL_MS) return;
-    romCalLastStepMs_ = now;
-    const bool settled = romCalReadFeedback(angle, velocity) &&
-        fabsf(angle - romCalHomeAngle_) <= GESTURE_REACH_TOLERANCE_DEG;
-    if (settled || now - romCalReturnStartMs_ >= ROM_CAL_RETURN_TIMEOUT_MS) romCalFinish();
-    return;
-  }
-  // An explicit STOP, disable, mode change or watchdog stop must not be undone.
-  const float expectedCurrent = romCalExpectedCurrent_;
-  if (motorControlMode_ != "CURRENT" || romCalStopRequested_ || !torqueEnabled_[romCalIndex_] ||
-      (romCalPhase_ == ROM_CAL_RAMP && ((expectedCurrent != 0 && !directCommandActive_[romCalIndex_]) ||
-          fabsf(directCommandDirection_[romCalIndex_] - expectedCurrent) > 0.5f)) ||
-      (romCalPhase_ == ROM_CAL_REST && directCommandActive_[romCalIndex_])) {
-    if (motorControlMode_ != "CURRENT") romCalReason_ = "mode_changed";
-    else if (!torqueEnabled_[romCalIndex_]) romCalReason_ = "disabled";
-    else if (!romCalStopRequested_) romCalReason_ = "command_changed";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  if (now - romCalStartMs_ >= ROM_CAL_TIMEOUT_MS) {
-    romCalStatus_ = ROM_CAL_STATUS_TIMEOUT;
-    romCalReason_ = "sweep_timeout";
-    romCalBeginReturnHome();
-    return;
-  }
-  if (romCalPhase_ == ROM_CAL_RAMP && now - romCalPulseStartMs_ >= ROM_CAL_PULSE_ON_MS) {
-    romCalEndPulse("time");
-    return;
-  }
-  // Monitor real travel during BOTH power and coast. Zero current cannot brake
-  // inertia; a large excursion must end the campaign instead of re-arming.
-  if (now - romCalLastStepMs_ < ROM_CAL_STEP_INTERVAL_MS) return;
-  romCalLastStepMs_ = now;
-  float angle;
-  if (!romCalReadPosition(angle)) {
-    romCalRecoverFeedback();
-    return;
-  }
-  if (!romCalCheckTravel(angle)) return;
-  if (romCalPhase_ == ROM_CAL_REST) {
-    if (millis() - romCalRestStartMs_ < ROM_CAL_PULSE_OFF_MS) return;
-    float velocity;
-    if (!romCalReadFeedback(angle, velocity)) {
-      romCalRecoverFeedback();
-      return;
-    }
-    if (!romCalCheckTravel(angle)) return;
-    romCalSettleCheck_ = "rest";
-    if (!isfinite(velocity) || fabsf(velocity) > ROM_CAL_SETTLED_SPEED_DEG_S ||
-        romCalSettleWindow_.quietMs() < ROM_CAL_SETTLED_WINDOW_MS) {
-      if (isfinite(velocity) && millis() - romCalRestStartMs_ < ROM_CAL_SETTLE_TIMEOUT_MS) {
-        if (fabsf(velocity) > ROM_CAL_SETTLED_SPEED_DEG_S) romCalSettleWindow_.reset();
-        return;
-      }
-      romCalReason_ = isfinite(velocity) ? "not_settled" : "velocity_read";
-      romCalFitReason_ = isfinite(velocity) ? "not_settled" : "velocity_unavailable";
-      romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-      romCalFinish();
-      return;
-    }
-    if (!romCalPulseValid_) {
-      romCalStartPulse(angle, velocity);
-      return;
-    }
-    romCalCompletePulse(angle, velocity);
-    return;
-  }
-  const float travel = fabsf(angle - romCalPulseStartAngle_);
-  const unsigned long elapsed = millis() - romCalPulseStartMs_;
-  const bool fast = elapsed && travel * 1000.0f / elapsed >= ROM_CAL_PULSE_SPEED_DEG_S;
-  if (travel >= ROM_CAL_PULSE_TRAVEL_DEG || fast) {
-    romCalPulseLimited_ = true;
-    romCalEndPulse(fast ? "speed" : "travel");
-    return;
-  }
-  // A read can cross the pulse deadline. Never write a late nonzero sample.
-  if (elapsed >= ROM_CAL_PULSE_ON_MS) { romCalEndPulse("time"); return; }
-  const uint8_t slot = elapsed / ROM_CAL_SHAPE_STEP_MS;
-  if (slot > romCalShapeSlot_ + 1) {
-    romCalReason_ = romCalFitReason_ = "shape_overrun";
-    romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-    romCalFinish();
-    return;
-  }
-  if (slot != romCalShapeSlot_) {
-    if (!writeRomSweepCurrent(romCalSign_ * romCalCurrentMa_ * romPulseShape(slot, ROM_CAL_SHAPE_STEP_MS))) {
-      romCalReason_ = "current_write";
-      romCalStatus_ = ROM_CAL_STATUS_ABORTED;
-      romCalFinish();
-      return;
-    }
-    romCalShapeSlot_ = slot;
-    romCalExpectedCurrent_ = directCommandDirection_[romCalIndex_];
-    // The write itself can block, too. Cut off before yielding to other work.
-    if (millis() - romCalPulseStartMs_ >= ROM_CAL_PULSE_ON_MS) romCalEndPulse("time");
-  }
-
-}
-
-// ====================================================================================
 // ================================= Mode commands ====================================
 // ====================================================================================
 void NMLHandExo::update() {
@@ -1512,12 +814,6 @@ void NMLHandExo::update() {
     if (allocationDirty_) refreshCurrentAllocation();
     serviceCurrentGovernor();
     reportMoveVerdicts();
-
-    // Impedance ROM calibration is a non-blocking state machine that drives one
-    // joint under current control. It runs alongside the safety services above
-    // (which is why they precede it) and is independent of the button-driven
-    // GESTURE_CALIBRATION handled below.
-    serviceRomCalibration();
 
     // First check if we are calibrating
     if (isExoCalibrating()) {
@@ -2146,31 +1442,6 @@ bool NMLHandExo::setGoalCurrent(uint8_t id, float current_mA) {
   directCommandDirection_[index] = current_mA;
   return true;
 }
-bool NMLHandExo::writeRomSweepCurrent(float current_mA) {
-  const int index = romCalIndex_;
-  if (index < 0 || !isfinite(current_mA) || motorControlMode_ != "CURRENT") return false;
-
-  // Pulse service checks the stored joint window using measured feedback.
-  // This final write independently enforces the ROM-specific current ceiling.
-  const float ceiling = min(ROM_CAL_MAX_CURRENT_MA, (float)DIRECT_CURRENT_LIMIT_MA);
-  current_mA = constrain(current_mA, -ceiling, ceiling);
-  if (flipMotor_[index]) current_mA *= -1.0f;
-
-  current_mA = roundf(current_mA);
-  serviceJointModels();
-  if (!EXO_PROFILE_CALL(DXL_WRITE, dxl_.writeControlTableItem((uint8_t)GOAL_CURRENT, romCalId_,
-        (int32_t)round(current_mA), (uint32_t)ROM_CAL_IO_TIMEOUT_MS))) return false;
-  if (romCalPhase_ == ROM_CAL_RAMP) romCalExposure_.command(current_mA, millis());
-  if (current_mA == 0 && romCalPhase_ == ROM_CAL_RAMP) {
-    romCalPulseOnMs_ = millis() - romCalPulseStartMs_;
-    if (romCalPulseOnMs_ > romCalMaxPulseOnMs_) romCalMaxPulseOnMs_ = romCalPulseOnMs_;
-  }
-  telemetryGate_.note(millis());
-  lastDirectCommandMs_[index] = millis();
-  directCommandActive_[index] = (current_mA != 0);
-  directCommandDirection_[index] = current_mA;
-  return true;
-}
 float NMLHandExo::getGoalCurrent(uint8_t id) {
   int index = getIndexById(id);
   if (index == -1) return 0;
@@ -2275,15 +1546,6 @@ float NMLHandExo::staticBudgetScale() const {
   if (movingNominal <= available) return 1.0f;
   return (float)available / (float)movingNominal;
 }
-void NMLHandExo::applyGoalCurrent(int index, uint16_t current_mA) {
-  // Never exceed what the user asked for, nor the part maximum.
-  current_mA = min(current_mA, currentLimits_[index]);
-  current_mA = min(current_mA, (uint16_t)MOTOR_CURRENT_LIMIT);
-  if (appliedCurrents_[index] == current_mA) return;   // skip no-op bus writes
-  if (EXO_PROFILE_CALL(DXL_WRITE, dxl_.writeControlTableItem(GOAL_CURRENT, motorIds_[index], current_mA))) {
-    appliedCurrents_[index] = current_mA;
-  }
-}
 uint8_t NMLHandExo::maxConcurrentMovers() const {
   // Largest k for which k motors can each hold MIN_MOVE_CURRENT_MA while the
   // remaining (N - k) sit at hold current, all inside the budget. Admitting
@@ -2339,6 +1601,15 @@ void NMLHandExo::refreshCurrentAllocation() {
     share = (uint16_t)(available / admitted);
   }
 
+  // Protocol 2.0 has no Fast Sync Write instruction. Sync Write is already a
+  // single broadcast packet with no per-motor status responses, so it is the
+  // optimal write primitive when several motors share GOAL_CURRENT. Keep one
+  // direct write for the common single-change case, and batch the rest.
+  DYNAMIXEL::XELInfoSyncWrite_t xels[N_MOTORS] = {};
+  DYNAMIXEL::InfoSyncWriteInst_t syncInfo = {};
+  uint16_t pendingValues[N_MOTORS] = {};
+  int pendingIndices[N_MOTORS] = {};
+  uint8_t pending = 0;
   for (int i = 0; i < numMotors_; ++i) {
     uint16_t target;
     if (!motorAdmitted_[i]) {
@@ -2352,7 +1623,44 @@ void NMLHandExo::refreshCurrentAllocation() {
       uint16_t floor_mA = min((uint16_t)MIN_MOVE_CURRENT_MA, ceiling);
       target = max(target, floor_mA);
     }
-    applyGoalCurrent(i, target);
+    target = min(target, currentLimits_[i]);
+    target = min(target, (uint16_t)MOTOR_CURRENT_LIMIT);
+    if (appliedCurrents_[i] == target) continue;
+    pendingValues[pending] = target;
+    pendingIndices[pending] = i;
+    xels[pending].id = motorIds_[i];
+    xels[pending].p_data = reinterpret_cast<uint8_t*>(&pendingValues[pending]);
+    ++pending;
+  }
+  if (pending == 0) return;
+
+  if (pending == 1) {
+    const int index = pendingIndices[0];
+    if (EXO_PROFILE_CALL(DXL_WRITE, dxl_.writeControlTableItem(
+            GOAL_CURRENT, motorIds_[index], pendingValues[0]))) {
+      appliedCurrents_[index] = pendingValues[0];
+    } else {
+      allocationDirty_ = true;
+    }
+    return;
+  }
+
+  // A 128-byte local buffer is sufficient for 18 IDs and two data bytes per
+  // ID, including the Protocol-2 packet header/CRC and byte stuffing margin.
+  uint8_t packetBuffer[128] = {};
+  syncInfo.packet.p_buf = packetBuffer;
+  syncInfo.packet.buf_capacity = sizeof(packetBuffer);
+  syncInfo.packet.is_completed = false;
+  syncInfo.addr = GOAL_CURRENT;
+  syncInfo.addr_length = 2;
+  syncInfo.p_xels = xels;
+  syncInfo.xel_count = pending;
+  syncInfo.is_info_changed = true;
+  if (EXO_PROFILE_CALL(DXL_WRITE, dxl_.syncWrite(&syncInfo))) {
+    for (uint8_t k = 0; k < pending; ++k)
+      appliedCurrents_[pendingIndices[k]] = pendingValues[k];
+  } else {
+    allocationDirty_ = true;
   }
 }
 void NMLHandExo::noteGoalCommanded(int index, float goalAngle) {
@@ -2938,14 +2246,6 @@ float NMLHandExo::getPresentVelocity(uint8_t id) {
 }
 void NMLHandExo::stopDirectControl(uint8_t id) {
   if (isAssistBusy()) stopAssist(ASSIST_REASON_EXTERNAL_STOP);
-  if (id == romCalId_ && (romCalPhase_ == ROM_CAL_RAMP || romCalPhase_ == ROM_CAL_REST)) {
-    romCalStopRequested_ = true;
-    if (strcmp(romCalReason_, "none") == 0) romCalReason_ = "stop_requested";
-    if (romCalPhase_ == ROM_CAL_RAMP) {
-      romCalPulseOnMs_ = millis() - romCalPulseStartMs_;
-      if (romCalPulseOnMs_ > romCalMaxPulseOnMs_) romCalMaxPulseOnMs_ = romCalPulseOnMs_;
-    }
-  }
   serviceJointModels();
   telemetryGate_.note(millis());
   int index = getIndexById(id);
@@ -3040,17 +2340,6 @@ void NMLHandExo::serviceDirectControlSafety() {
   for (int i = 0; i < numMotors_; ++i) {
     if (!directCommandActive_[i]) continue;
     uint8_t id = motorIds_[i];
-    // ROM owns paced, error-checked position limits and pulse deadlines.
-    // Keep the independent command watchdog, without duplicate unpaced reads.
-    const bool isActiveRomTarget =
-        (romCalPhase_ == ROM_CAL_RAMP) && (id == romCalId_);
-    if (isActiveRomTarget) {
-      if (now - lastDirectCommandMs_[i] > directCommandTimeoutMs_) {
-        romCalReason_ = "command_watchdog";
-        stopDirectControl(id);
-      }
-      continue;
-    }
     float position = getAbsoluteAngle(id);
     bool timedOut = now - lastDirectCommandMs_[i] > directCommandTimeoutMs_;
     bool drivingIntoLimit = (
@@ -3168,6 +2457,7 @@ bool NMLHandExo::setMotorControlMode(const String& mode) {
   String m = mode;
   m.toUpperCase();
   for (int i = 0; i < numMotors_; i++) {
+    if (!motorReachable_[i]) continue;
     EXO_PROFILE_CALL(DXL_WRITE, dxl_.torqueOff(motorIds_[i]));
     torqueEnabled_[i] = false;
     motorMoving_[i] = false;
@@ -3177,6 +2467,7 @@ bool NMLHandExo::setMotorControlMode(const String& mode) {
   if (m == "VELOCITY") {
     for (int i = 0; i < numMotors_; i++) {
       directVelocityLimitVerified_[i] = false;
+      if (!motorReachable_[i]) continue;
       // Dual firmware can legitimately run with only one hand attached.
       // Missing configured IDs must not block the reachable side, but an ID
       // that was not verified is rejected later by setGoalVelocity().
@@ -3194,6 +2485,7 @@ bool NMLHandExo::setMotorControlMode(const String& mode) {
     }
   }
   for (int i = 0; i < numMotors_; i++) {
+    if (!motorReachable_[i]) continue;
     uint8_t id = motorIds_[i];
     NMLHandExo::setMotorControlMode(id, m); // Set the mode for each motor
     torqueEnabled_[i] = false;
@@ -3207,6 +2499,129 @@ bool NMLHandExo::setMotorControlMode(const String& mode) {
   motorControlMode_ = m;
   stopAllDirectControl();
   return true;
+}
+
+bool NMLHandExo::prepareRemoteCurrentPosition(uint16_t current_mA,
+                                               uint8_t* preparedOut,
+                                               uint8_t* rebootedOut,
+                                               uint8_t* failedOut) {
+  if (preparedOut) *preparedOut = 0;
+  if (rebootedOut) *rebootedOut = 0;
+  if (failedOut) *failedOut = 0;
+  if (isAssistBusy()) return false;
+
+  current_mA = min(current_mA, (uint16_t)MOTOR_CURRENT_LIMIT);
+  uint8_t reachable = 0;
+  uint8_t rebooted = 0;
+  uint8_t failed = 0;
+
+  // Refresh reachability and clear latched Dynamixel hardware faults before
+  // changing mode. A missing side in a dual build is normal and is skipped;
+  // a reachable motor that still reports an error after reboot is a failure.
+  for (int i = 0; i < numMotors_; ++i) {
+    const uint8_t id = motorIds_[i];
+    const bool pinged = EXO_PROFILE_CALL(DXL_READ, dxl_.ping(id)) != 0 &&
+                        dxl_.getLastLibErrCode() == DXL_LIB_OK;
+    motorReachable_[i] = pinged;
+    if (!pinged) continue;
+
+    uint8_t hardwareError = (uint8_t)EXO_PROFILE_CALL(
+        DXL_READ, dxl_.readControlTableItem(HARDWARE_ERROR_STATUS, id));
+    if (dxl_.getLastLibErrCode() != DXL_LIB_OK) {
+      ++failed;
+      continue;
+    }
+    if (hardwareError != 0) {
+      ++rebooted;
+      EXO_PROFILE_CALL(DXL_WRITE, dxl_.torqueOff(id));
+      const bool rebootOk = EXO_PROFILE_CALL(DXL_WRITE, dxl_.reboot(id));
+      delay(50);
+      const bool recovered = rebootOk &&
+          EXO_PROFILE_CALL(DXL_READ, dxl_.ping(id)) != 0 &&
+          dxl_.getLastLibErrCode() == DXL_LIB_OK;
+      if (!recovered) {
+        motorReachable_[i] = false;
+        ++failed;
+        continue;
+      }
+      hardwareError = (uint8_t)EXO_PROFILE_CALL(
+          DXL_READ, dxl_.readControlTableItem(HARDWARE_ERROR_STATUS, id));
+      if (dxl_.getLastLibErrCode() != DXL_LIB_OK || hardwareError != 0) {
+        ++failed;
+        continue;
+      }
+    }
+    ++reachable;
+  }
+
+  if (preparedOut) *preparedOut = reachable;
+  if (rebootedOut) *rebootedOut = rebooted;
+  if (failedOut) *failedOut = failed;
+  if (reachable == 0 || failed != 0) return false;
+
+  if (!setMotorControlMode("CURRENT_POSITION")) return false;
+
+  // setCurrentLimit owns the per-motor CURRENT_LIMIT write and updates the
+  // firmware's nominal effort. Torque is enabled only after every limit has
+  // been applied, so the mode transition cannot briefly run at an old limit.
+  for (int i = 0; i < numMotors_; ++i) {
+    if (!motorReachable_[i]) continue;
+    setCurrentLimit(motorIds_[i], current_mA);
+  }
+  for (int i = 0; i < numMotors_; ++i) {
+    if (!motorReachable_[i]) continue;
+    enableTorque(motorIds_[i], true);
+  }
+  allocationDirty_ = true;
+  return true;
+}
+
+bool NMLHandExo::prepareRemoteAssist(uint16_t current_mA,
+                                     uint8_t* preparedOut,
+                                     uint8_t* rebootedOut,
+                                     uint8_t* failedOut) {
+  if (preparedOut) *preparedOut = 0;
+  if (rebootedOut) *rebootedOut = 0;
+  if (failedOut) *failedOut = 0;
+  if (isAssistBusy()) return false;
+
+  if (!prepareRemoteCurrentPosition(current_mA, preparedOut, rebootedOut, failedOut))
+    return false;
+
+  uint8_t ids[N_MOTORS] = {};
+  uint8_t count = 0;
+  for (int i = 0; i < numMotors_ && count < N_MOTORS; ++i) {
+    if (motorReachable_[i]) ids[count++] = motorIds_[i];
+  }
+  if (!count) return false;
+
+  // Use the existing 300 mA per-joint ceiling where the combined budget
+  // allows it. Otherwise share that budget evenly before calibration so the
+  // remote path cannot reject a normal one-hand setup merely because the
+  // board is configured with a lower whole-fleet budget.
+  AssistStatusSnapshot status;
+  getAssistSnapshot(status);
+  const uint16_t requestedCap = min(current_mA, (uint16_t)300);
+  const uint16_t budgetCap = (uint16_t)(status.total_current_budget_mA / count);
+  const uint16_t cap = min(requestedCap, budgetCap);
+  constexpr float kRemoteAssistThresholdMa = 3.0f;
+  constexpr float kRemoteAssistGainDegSPerMa = .115f;
+  if (cap <= kRemoteAssistThresholdMa) {
+    resetMotors(ids, count);
+    return false;
+  }
+  for (uint8_t i = 0; i < count; ++i) {
+    if (!configureAssist(ids[i], kRemoteAssistThresholdMa,
+                         kRemoteAssistGainDegSPerMa, cap)) {
+      resetMotors(ids, count);
+      return false;
+    }
+  }
+
+  // Deliberately call calibrateAssist rather than enableTorqueAssist: the
+  // remote confirmation prepares the controller into READY, leaving the
+  // final activation as a separate, visible ASSIST action.
+  return calibrateAssist(ids, count);
 }
 
 bool NMLHandExo::resetMotors(const uint8_t* ids, uint8_t count) {

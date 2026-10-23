@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Exo Remote</string>
+    <string name="navigation_drawer_open">Open navigation drawer</string>
+    <string name="navigation_drawer_close">Close navigation drawer</string>
+    <string name="nav_header_title">Exo Remote</string>
+    <string name="nav_header_subtitle">Bluetooth operator control</string>
+    <string name="nav_header_desc">Navigation header</string>
+    <string name="action_settings">Settings</string>
+
+    <string name="menu_transform">Remote</string>
+    <string name="menu_reflow">Remote</string>
+    <string name="menu_slideshow">Remote</string>
+    <string name="menu_settings">Settings</string>
+
+    <string name="fab_content_description">Open device connection controls</string>
+    <string name="image_view_item_transform_content_description">Represents an image view in the
+        item
+    </string>
+</resources>

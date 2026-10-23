@@ -69,6 +69,10 @@ message Request {
   optional FingerAngles finger_angles = 7;
   optional Gesture gesture = 8;
   optional string text_command = 9;
+  // GET_TELEMETRY_FAST only. Bit 0 requests the standard contiguous
+  // current/velocity/position block; bit 1 adds the 120..147 XL/XC330
+  // feedback block. The response remains one versioned fixed-record NX frame.
+  optional uint32 telemetry_fields = 10;
 }
 enum Status { OK = 0; INVALID_REQUEST = 1; REJECTED = 2; }
 enum DiscoveryCapability {
@@ -183,7 +187,8 @@ message Response {
   // Response payloads are mutually exclusive. In particular, the bounded
   // maintenance text does not coexist in RAM with NX or Assist status.
   oneof payload {
-    // NX v3 header + packed records, including control-loop observability.
+    // NX v4 header + packed records, including control-loop observability and
+    // optional raw table feedback. Older v1-v3 frames remain SDK-readable.
     // Avoid varint expansion and preserve the existing SDK's validated decoder.
     bytes nx_frame = 3;
     BatchResult batch = 4;

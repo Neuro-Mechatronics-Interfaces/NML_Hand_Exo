@@ -2,7 +2,6 @@
 from pathlib import Path
 import shutil
 import subprocess
-import re
 
 import pytest
 
@@ -46,15 +45,6 @@ def test_real_firmware_telemetry_routing(tmp_path):
     build_and_run(source, tmp_path)
 
 
-def test_rom_deadline_is_serviced_under_sustained_command_traffic(tmp_path):
-    sketch = (FIRMWARE / "nml_hand_exo.ino").read_text(encoding="utf-8")
-    loop = sketch[sketch.index("void loop() {"):]
-    harness = (ROOT / "tests/cpp/rom_loop_harness.cpp").read_text(encoding="utf-8")
-    source = tmp_path / "rom_loop.cpp"
-    source.write_text(harness.replace("// FIRMWARE_LOOP", loop), encoding="utf-8")
-    build_and_run(source, tmp_path)
-
-
 def test_usb_nx_stays_on_primary_without_blocking_bluetooth_copy(tmp_path):
     implementation = (FIRMWARE / "utils.cpp").read_text(encoding="utf-8")
     frame = implementation[implementation.index("struct __attribute__((packed)) FastTelemetryHeader"):
@@ -65,33 +55,6 @@ def test_usb_nx_stays_on_primary_without_blocking_bluetooth_copy(tmp_path):
     source = tmp_path / "route.cpp"
     source.write_text(harness.replace("// FRAME_DECLARATIONS", frame)
                      .replace("// SEND_TELEMETRY", send), encoding="utf-8")
-    build_and_run(source, tmp_path)
-
-
-@pytest.mark.parametrize("shape_step", [5, 10])
-def test_real_rom_pulses_adapt_and_stop_excessive_travel(tmp_path, shape_step):
-    implementation = (FIRMWARE / "nml_hand_exo.cpp").read_text(encoding="utf-8")
-    config = (FIRMWARE / "config.h").read_text(encoding="utf-8")
-    constants = f"#define EXO_ROM_SHAPE_STEP_MS {shape_step}\n" + "\n".join(re.findall(r"^constexpr [^\n]*ROM_CAL_[^\n]*;", config, re.MULTILINE))
-    start = implementation.index("bool NMLHandExo::romCalReadPosition(")
-    end = implementation.index("// ====================================================================================", start)
-    writer_start = implementation.index("bool NMLHandExo::writeRomSweepCurrent(")
-    writer_end = implementation.index("float NMLHandExo::getGoalCurrent(", writer_start)
-    stop_start = implementation.index("void NMLHandExo::stopDirectControl(")
-    stop_end = implementation.index("void NMLHandExo::stopAllDirectControl(", stop_start)
-    safety_start = implementation.index("void NMLHandExo::serviceDirectControlSafety()")
-    safety_end = implementation.index("// Acceleration commands", safety_start)
-    harness = (ROOT / "tests/cpp/rom_current_harness.cpp").read_text(encoding="utf-8")
-    source = tmp_path / "rom_current.cpp"
-    source.write_text(harness.replace("// ROM_CONFIG", constants)
-                      .replace("// ROM_IMPLEMENTATION", implementation[start:end] +
-                               implementation[implementation.index('void NMLHandExo::romCalBeginReturnHome()'):
-                                              implementation.index('void NMLHandExo::romCalFinish()')])
-                      .replace("// ROM_ARM", implementation[implementation.index('bool NMLHandExo::romCalArmMotor('):
-                                                            implementation.index('bool NMLHandExo::isRomCalibrating()')])
-                      .replace("// ROM_WRITER", implementation[writer_start:writer_end])
-                      .replace("// ROM_STOP", implementation[stop_start:stop_end])
-                      .replace("// ROM_SAFETY", implementation[safety_start:safety_end]), encoding="utf-8")
     build_and_run(source, tmp_path)
 
 
