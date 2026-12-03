@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Hand &amp; arm replay</title>
+  <link rel="stylesheet" href="viewer.css">
+  <script defer src="scene.js"></script>
+  <script defer src="demo/myohand.js"></script>
+  <script defer src="viewer.js"></script>
+</head>
+<body>
+  <main>
+    <aside>
+      <h1>Hand &amp; arm replay</h1>
+      <p id="description"></p>
+      <div class="buttons">
+        <button id="play" disabled>Play</button>
+        <button id="fit" disabled>Fit view</button>
+      </div>
+      <label>Replay <output id="time">0.00 s</output>
+        <input id="seek" type="range" min="0" max="0" step="0.001" disabled>
+      </label>
+      <label>Speed
+        <select id="speed"><option value="0.25">0.25×</option><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select>
+      </label>
+      <label>View
+        <select id="view"><option value="orbit">Oblique</option><option value="dorsal">Dorsal</option><option value="side">Side</option><option value="palmar">Palmar</option></select>
+      </label>
+      <fieldset id="layers"><legend>Layers</legend></fieldset>
+      <details>
+        <summary>Open another scene</summary>
+        <label>Scene JSON or compressed JSON
+          <input id="open" type="file" accept=".json,.gz">
+        </label>
+      </details>
+      <details id="stlPanel">
+        <summary>Add STL</summary>
+        <label>Mesh <input id="stl" type="file" accept=".stl"></label>
+        <label>Source units
+          <select id="units"><option value="1">Millimeters</option><option value="10">Centimeters</option><option value="1000">Meters</option><option value="25.4">Inches</option></select>
+        </label>
+        <label>Attach to <select id="attach"><option value="">World (fixed)</option></select></label>
+        <div class="coordinates">
+          <label>X (mm)<input type="number" id="x" value="0" step="1"></label>
+          <label>Y (mm)<input type="number" id="y" value="0" step="1"></label>
+          <label>Z (mm)<input type="number" id="z" value="0" step="1"></label>
+        </div>
+        <div class="coordinates">
+          <label>Rotate X (°)<input type="number" id="rx" value="0" step="1"></label>
+          <label>Rotate Y (°)<input type="number" id="ry" value="0" step="1"></label>
+          <label>Rotate Z (°)<input type="number" id="rz" value="0" step="1"></label>
+        </div>
+        <div class="buttons"><button id="addStl">Add mesh</button><button id="clearStl">Clear added meshes</button></div>
+        <ul id="stlList"></ul>
+      </details>
+      <p id="status" role="status"></p>
+    </aside>
+    <section aria-label="3D scene">
+      <canvas id="canvas" tabindex="0" aria-label="Orbitable hand, arm, and linkage model"></canvas>
+      <p class="hint">Drag to orbit · scroll to zoom · right drag to pan</p>
+    </section>
+  </main>
+</body>
+</html>

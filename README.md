@@ -22,6 +22,7 @@ workflow before placing the device on a participant.
 
 - [Documentation](https://neuro-mechatronics-interfaces.github.io/NML_Hand_Exo/)
 - [Examples](examples/README.md)
+- [Standalone 3D hand and arm replay viewer](viewer/README.md)
 - [Serial protocol](docs/serial_protocol.md)
 - [Dual-exoskeleton architecture](docs/dual_exo_architecture.md)
 - [EMG intent architecture](docs/emg_intent_architecture.md)
